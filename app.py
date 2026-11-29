@@ -77,7 +77,7 @@ if GEMINI_SDK_AVAILABLE:
 
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(app.config["DATABASE"])
+        g.db = sqlite3.connect(app.config["DATABASE"], timeout=30.0)
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
@@ -422,7 +422,7 @@ def engagement_autorun():
     _last_engagement_cycle = now
     try:
         engagement.run_cycle(get_db(), now, AUTO_NUDGE_LEVEL, email_sender=email_sender())
-    except sqlite3.Error as exc:  # never block a page because of the background job
+    except Exception as exc:  # never block a page because of the background job
         app.logger.warning("Engagement cycle failed: %s", exc)
 
 
@@ -522,8 +522,8 @@ def update_streak(user_id):
     last = None
     if row["last_active"]:
         try:
-            last = date.fromisoformat(row["last_active"])
-        except ValueError:
+            last = date.fromisoformat(str(row["last_active"])[:10])
+        except (ValueError, TypeError):
             pass
     streak = row["streak"] or 0
     if last == today:
@@ -672,7 +672,7 @@ def save_assessment(course_id, quiz, difficulty="adaptive", created_for=None):
         db.execute("""INSERT INTO assessment_questions(assessment_id,question,option_a,option_b,option_c,option_d,
                     correct_answer,explanation,difficulty,topic,learning_objective)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (assessment_id, q.question, clean_option_text(q.option_a), clean_option_text(q.option_b), clean_option_text(q.option_c),
-                    clean_option_text(q.option_d), answer, q.explanation, q.difficulty, q.topic, q.learning_objective))
+                    clean_option_text(q.option_d), answer, q.explanation or "", q.difficulty or "intermediate", q.topic or "General", q.learning_objective or ""))
     db.commit()
     return assessment_id
 
@@ -699,7 +699,8 @@ def register():
         if len(form["name"]) < 2:
             flash("Please enter your full name.", "danger")
             return render_template("register.html", form=form)
-        if "@" not in form["email"] or "." not in form["email"].rsplit("@", 1)[-1]:
+        email_pattern = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+        if not re.match(email_pattern, form["email"]):
             flash("Please enter a valid email address.", "danger")
             return render_template("register.html", form=form)
         if len(password) < 8:
@@ -756,6 +757,8 @@ def get_student_achievements(student_id, user=None):
     """Return live achievement status and progress for the student dashboard."""
     db = get_db()
     user = user or db.execute("SELECT * FROM users WHERE id=?", (student_id,)).fetchone()
+    if not user:
+        return []
     checkpoint_count = db.execute(
         "SELECT COUNT(*) AS n FROM checkpoint_attempts WHERE student_id=? AND correct=1",
         (student_id,)
@@ -957,7 +960,7 @@ def build_personalized_recommendations(student_id, limit=6):
         )
     db.commit()
     return [
-        dict(c, recommendation_reason=reason, recommendation_priority=i)
+        dict(c, recommendation_reason=reason, recommendation_priority=i, already_enrolled=False)
         for i, (_, c, reason) in enumerate(selected, 1)
     ]
 
@@ -1209,6 +1212,7 @@ def checkpoint():
         # Gamification + automated attendance: a verified checkpoint is both
         # a learning event and the attendance trigger. Points are awarded once per checkpoint.
         award_points(student_id, 10, "checkpoint", f"Completed video checkpoint #{cp['id']} successfully.")
+        sync_daily_goal(student_id)
         db.execute("UPDATE daily_learning_goals SET completed_checkpoints=MIN(target_checkpoints,completed_checkpoints+1) WHERE student_id=? AND goal_date=?",
                    (student_id, date.today().isoformat()))
     if correct:
@@ -1346,7 +1350,7 @@ def submit_assessment(assessment_id):
     correct_count = 0; answer_rows = []
     topic_stats = {}
     for q in questions:
-        selected = str(answers.get(str(q["id"]), "")).upper()
+        selected = str(answers.get(str(q["id"])) or answers.get(q["id"]) or "").upper()
         is_correct = selected == q["correct_answer"].upper()
         correct_count += int(is_correct)
         answer_rows.append((q["id"], selected or "-", int(is_correct)))
@@ -1425,7 +1429,9 @@ def contact_admin():
 @role_required("admin")
 def admin_message_read(message_id):
     db=get_db()
-    db.execute("UPDATE messages SET is_read=1 WHERE id=? AND recipient_id=?", (message_id, session["user_id"]))
+    db.execute("""UPDATE messages SET is_read=1 WHERE id=? AND
+                  (recipient_id=? OR recipient_id IN (SELECT id FROM users WHERE role='admin'))""",
+               (message_id, session["user_id"]))
     db.commit()
     return redirect(url_for("admin_dashboard") + "#student-messages")
 
@@ -1435,7 +1441,9 @@ def admin_message_read(message_id):
 @role_required("admin")
 def admin_message_reply(message_id):
     db=get_db()
-    original=db.execute("SELECT * FROM messages WHERE id=? AND recipient_id=?", (message_id, session["user_id"])).fetchone()
+    original=db.execute("""SELECT * FROM messages WHERE id=? AND
+                           (recipient_id=? OR recipient_id IN (SELECT id FROM users WHERE role='admin'))""",
+                        (message_id, session["user_id"])).fetchone()
     if not original:
         flash("Message not found.", "danger")
         return redirect(url_for("admin_dashboard"))
@@ -1474,8 +1482,11 @@ def admin_dashboard():
     courses = db.execute("SELECT c.*, (SELECT COUNT(*) FROM enrollments e WHERE e.course_id=c.id) learners, (SELECT COUNT(*) FROM assessments a WHERE a.course_id=c.id) assessments FROM courses c ORDER BY c.id DESC").fetchall()
     messages = db.execute("""SELECT m.*, u.name AS sender_name, u.email AS sender_email
         FROM messages m JOIN users u ON u.id=m.sender_id
-        WHERE m.recipient_id=? ORDER BY m.is_read ASC, m.created_at DESC LIMIT 20""", (session["user_id"],)).fetchall()
-    unread_messages = db.execute("SELECT COUNT(*) AS n FROM messages WHERE recipient_id=? AND is_read=0", (session["user_id"],)).fetchone()["n"]
+        WHERE (m.recipient_id=? OR m.recipient_id IN (SELECT id FROM users WHERE role='admin'))
+        ORDER BY m.is_read ASC, m.created_at DESC LIMIT 20""", (session["user_id"],)).fetchall()
+    unread_messages = db.execute("""SELECT COUNT(*) AS n FROM messages
+        WHERE (recipient_id=? OR recipient_id IN (SELECT id FROM users WHERE role='admin')) AND is_read=0""",
+        (session["user_id"],)).fetchone()["n"]
     risks = engagement.evaluate_all(db)
     risk_summary = {"high": sum(r["level"] == "high" for r in risks), "medium": sum(r["level"] == "medium" for r in risks),
                     "top": risks[:3], "effectiveness": engagement.nudge_effectiveness(db)}
@@ -1495,8 +1506,11 @@ def parse_course_form(form):
         return None, "Course description is required."
     if level not in LEVELS:
         return None, "Choose a valid course level."
-    if video_url and not re.match(r"^(https?://|/static/)", video_url, re.I):
-        return None, "Video URL must start with http://, https:// or /static/."
+    if video_url:
+        if video_url.startswith("static/"):
+            video_url = "/" + video_url
+        if not re.match(r"^(https?://|/static/)", video_url, re.I):
+            return None, "Video URL must start with http://, https:// or /static/."
     return (title, description, form.get("category", "General").strip() or "General", level,
             form.get("career_target", "").strip(), video_url, int(form.get("published") == "1")), None
 

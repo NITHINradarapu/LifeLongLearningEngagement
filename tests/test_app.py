@@ -231,3 +231,69 @@ def test_main_pages_render(ctx):
     login(ctx.client, *ADMIN)
     for url in ["/admin", "/admin/students", f"/admin/course/{cid}/edit", "/admin/ai-assessment"]:
         assert ctx.client.get(url).status_code == 200, url
+
+
+def test_analytics_renders_with_quiz_results_and_topics(ctx):
+    cid, _ = make_course(ctx)
+    with appmod.app.app_context():
+        appmod.ensure_database()
+        aid = appmod.save_assessment(cid, fake_quiz(5, "A"))
+    register_student(ctx.client, "analytics_learner@test.local")
+    ctx.client.post(f"/student/enroll/{cid}")
+    qids = [r["id"] for r in ctx.db().execute("SELECT id FROM assessment_questions WHERE assessment_id=?", (aid,))]
+    ctx.client.post(f"/api/assessment/{aid}/submit", json={"answers": {str(q): "A" for q in qids}, "completion_seconds": 45})
+    resp = ctx.client.get("/analytics")
+    assert resp.status_code == 200
+    html = resp.data.decode("utf-8")
+    assert "Topic mastery" in html
+    assert "Quiz performance" in html
+    assert "100%" in html
+
+
+def test_checkpoint_initializes_daily_goal(ctx):
+    cid, cps = make_course(ctx)
+    register_student(ctx.client, "goal_learner@test.local")
+    ctx.client.post(f"/student/enroll/{cid}")
+    # Answer checkpoint directly without opening dashboard first
+    r = ctx.client.post("/api/checkpoint", json={"checkpoint_id": cps[0], "answer": "B"})
+    assert r.json["ok"] is True
+    today = appmod.date.today().isoformat()
+    goal = ctx.db().execute("SELECT * FROM daily_learning_goals WHERE goal_date=?", (today,)).fetchone()
+    assert goal is not None
+    assert goal["completed_checkpoints"] >= 1
+
+
+def test_submit_assessment_with_int_keys(ctx):
+    cid, _ = make_course(ctx)
+    with appmod.app.app_context():
+        appmod.ensure_database()
+        aid = appmod.save_assessment(cid, fake_quiz(5, "A"))
+    register_student(ctx.client, "intkey_learner@test.local")
+    ctx.client.post(f"/student/enroll/{cid}")
+    qids = [r["id"] for r in ctx.db().execute("SELECT id FROM assessment_questions WHERE assessment_id=?", (aid,))]
+    # Send answers with integer keys
+    int_answers = {q: "A" for q in qids}
+    res = ctx.client.post(f"/api/assessment/{aid}/submit", json={"answers": int_answers})
+    assert res.json["ok"] is True
+    assert res.json["score"] == 100.0
+
+
+def test_parse_course_form_normalizes_static_url():
+    vals, err = appmod.parse_course_form({
+        "title": "Normalized Course",
+        "description": "A great course",
+        "level": "beginner",
+        "video_url": "static/video.mp4"
+    })
+    assert err is None
+    assert vals[5] == "/static/video.mp4"
+
+
+def test_registration_rejects_malformed_email(ctx):
+    r = ctx.client.post("/register", data={
+        "name": "Invalid Email",
+        "email": "notanemail",
+        "password": "ValidPassword123!",
+        "confirm_password": "ValidPassword123!"
+    })
+    assert b"valid email address" in r.data

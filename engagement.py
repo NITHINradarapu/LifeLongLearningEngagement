@@ -89,7 +89,13 @@ def level_for(score):
 
 def _activity_dates(db, student_id, since):
     """Distinct dates (>= since) on which the learner did a real learning action."""
-    s = since.isoformat()
+    if hasattr(since, "date"):
+        s = since.date().isoformat()
+    elif isinstance(since, date):
+        s = since.isoformat()
+    else:
+        d = _to_date(since)
+        s = d.isoformat() if d else str(since)[:10]
     rows = db.execute("""
         SELECT date(attempted_at) d FROM checkpoint_attempts WHERE student_id=? AND date(attempted_at)>=?
         UNION SELECT date(completed_at) FROM assessment_attempts WHERE student_id=? AND date(completed_at)>=?
@@ -320,8 +326,13 @@ def nudge_effectiveness(db, now=None, days=30):
     rows = db.execute("SELECT sent_at, returned_at, sent_by, trigger_reason FROM nudges WHERE sent_at>=?", (since,)).fetchall()
     evaluable = [r for r in rows if r["returned_at"] or r["sent_at"] <= cutoff]
     returned = [r for r in evaluable if r["returned_at"]]
-    hours = [(datetime.fromisoformat(r["returned_at"]) - datetime.fromisoformat(r["sent_at"])).total_seconds() / 3600
-             for r in returned]
+    hours = []
+    for r in returned:
+        try:
+            h = (datetime.fromisoformat(str(r["returned_at"])) - datetime.fromisoformat(str(r["sent_at"]))).total_seconds() / 3600
+            hours.append(max(0.0, h))
+        except (ValueError, TypeError):
+            pass
     by_reason = {}
     for r in evaluable:
         b = by_reason.setdefault(r["trigger_reason"], {"sent": 0, "returned": 0})
@@ -347,6 +358,6 @@ def risk_history(db, student_id=None, days=14, now=None):
             "SELECT snapshot_date, score, level FROM risk_snapshots WHERE student_id=? AND snapshot_date>=? ORDER BY snapshot_date",
             (student_id, since))]
     return [dict(r) for r in db.execute("""
-        SELECT snapshot_date, ROUND(AVG(score),1) avg_score,
-               SUM(level='high') high, SUM(level='medium') medium, SUM(level='low') low
+        SELECT snapshot_date, COALESCE(ROUND(AVG(score),1),0) avg_score,
+               COALESCE(SUM(level='high'),0) high, COALESCE(SUM(level='medium'),0) medium, COALESCE(SUM(level='low'),0) low
         FROM risk_snapshots WHERE snapshot_date>=? GROUP BY snapshot_date ORDER BY snapshot_date""", (since,))]

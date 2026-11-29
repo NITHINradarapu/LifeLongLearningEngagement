@@ -78,7 +78,7 @@
       <div class="d-flex justify-content-between align-items-center"><span class="adaptive-kicker">TODAY'S MICRO-GOAL</span><i class="bi bi-bullseye"></i></div>
       <div class="goal-value">{{goal['completed_checkpoints']}}/{{goal['target_checkpoints']}}</div>
       <p class="muted">verified checkpoints completed today</p>
-      <div class="progress"><div class="progress-bar" style="width:{{[goal['completed_checkpoints']/goal['target_checkpoints']*100,100]|min}}%"></div></div>
+      <div class="progress"><div class="progress-bar" style="width:{{[((goal['completed_checkpoints']/goal['target_checkpoints']*100) if goal['target_checkpoints'] else 0),100]|min}}%"></div></div>
       <div class="goal-footer"><span><i class="bi bi-clock"></i> {{goal['completed_minutes']}}/{{goal['target_minutes']}} min today</span><span>{{gamification['points']}} XP</span></div>
     </div>
   </div>
@@ -101,8 +101,8 @@
 <div class="achievement {% if a['unlocked'] %}achievement-unlocked{% else %}achievement-locked{% endif %}">
 <div class="achievement-top"><div class="medal"><i class="bi {{a['icon']}}"></i></div><span class="achievement-status">{% if a['unlocked'] %}<i class="bi bi-check-circle-fill"></i> Earned{% else %}Locked{% endif %}</span></div>
 <strong>{{a['title']}}</strong><div class="small muted mt-1">{{a['description']}}</div>
-<div class="achievement-progress-row"><span>{{a['progress_text']}}</span><strong>{{'100' if a['unlocked'] else ((a['progress'] / a['target'] * 100)|round|int)}}%</strong></div>
-<div class="progress achievement-progress"><div class="progress-bar" style="width:{{(a['progress'] / a['target'] * 100)|round|int}}%"></div></div>
+<div class="achievement-progress-row"><span>{{a['progress_text']}}</span><strong>{{'100' if a['unlocked'] else (((a['progress'] / a['target'] * 100)|round|int) if a['target'] else 0)}}%</strong></div>
+<div class="progress achievement-progress"><div class="progress-bar" style="width:{{(((a['progress'] / a['target'] * 100)|round|int) if a['target'] else 0)}}%"></div></div>
 {% if a['unlocked'] %}<div class="achievement-earned"><i class="bi bi-stars me-1"></i> Achievement unlocked</div>{% else %}<div class="small muted mt-2">Keep learning to unlock</div>{% endif %}
 </div></div>
 {% endfor %}

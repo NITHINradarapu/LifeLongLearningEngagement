@@ -229,3 +229,14 @@ def test_students_cannot_access_risk_pages(db):
     assert c.get("/admin/at-risk").status_code == 302
     assert c.post("/admin/at-risk/nudge-high").status_code == 302
     assert db.execute("SELECT COUNT(*) n FROM nudges").fetchone()["n"] == 0
+
+
+def test_activity_dates_handles_datetime_since(db):
+    s = add_student(db, name="DT Test", last_active_days_ago=0)
+    cid = add_course(db)
+    # Add attendance on NOW's date
+    activity_today(db, s["id"], cid)
+    # Passing datetime object with time != 00:00:00 must still include NOW
+    since_dt = NOW - timedelta(days=2)
+    dates = engagement._activity_dates(db, s["id"], since_dt)
+    assert len(dates) >= 1

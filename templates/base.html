@@ -31,6 +31,7 @@
   <div class="nav-label">Workspace</div>
   {% if current_user['role']=='student' %}
   <a class="side-link {{'active' if request.endpoint=='student_dashboard'}}" href="{{url_for('student_dashboard')}}"><i class="bi bi-grid-1x2-fill"></i> Dashboard</a>
+  <a class="side-link {{'active' if request.endpoint=='student_learning_path'}}" href="{{url_for('student_learning_path')}}"><i class="bi bi-signpost-split-fill"></i> Learning Path</a>
   <a class="side-link {{'active' if request.endpoint=='course_catalog'}}" href="{{url_for('course_catalog')}}"><i class="bi bi-collection-play-fill"></i> Explore Courses</a>
   <a class="side-link {{'active' if request.endpoint=='analytics'}}" href="{{url_for('analytics')}}"><i class="bi bi-bar-chart-fill"></i> Learning Analytics</a>
   <a class="side-link {{'active' if request.endpoint=='contact_admin'}}" href="{{url_for('contact_admin')}}"><i class="bi bi-chat-dots-fill"></i> Contact Administrator</a>
@@ -41,7 +42,7 @@
   <a class="side-link" href="{{url_for('admin_dashboard')}}"><i class="bi bi-collection-play-fill"></i> Course Management</a>
   <a class="side-link {{'active' if request.endpoint=='admin_students'}}" href="{{url_for('admin_students')}}"><i class="bi bi-people-fill"></i> Students</a>
   <a class="side-link {{'active' if request.endpoint=='admin_at_risk'}}" href="{{url_for('admin_at_risk')}}"><i class="bi bi-activity"></i> At-Risk Learners</a>
-  <a class="side-link" href="{{url_for('admin_dashboard')}}#ai-assessments"><i class="bi bi-stars"></i> AI Assessments</a>
+  <a class="side-link {{'active' if request.endpoint=='admin_ai_assessment'}}" href="{{url_for('admin_ai_assessment')}}"><i class="bi bi-stars"></i> AI Assessments</a>
   {% endif %}
   <div class="nav-spacer"></div>
   <div class="side-tip"><i class="bi bi-lightbulb-fill"></i><div><strong>Learning tip</strong><small>Short, consistent sessions build stronger long-term retention.</small></div></div>

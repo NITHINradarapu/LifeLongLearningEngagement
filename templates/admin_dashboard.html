@@ -4,7 +4,7 @@
 {% block content %}
 
 <div class="hero-image-card mb-4" style="background-image:linear-gradient(100deg,rgba(25,20,62,.94),rgba(18,94,110,.60)),url('https://images.unsplash.com/photo-1556761175-b413da4baf72?auto=format&fit=crop&w=1600&q=85')">
-  <div class="chart-card p-4 mb-4"><div class="d-flex align-items-center justify-content-between gap-3"><div><div class="eyebrow">AI TOOL</div><h5 class="mb-1">AI Assessment Studio</h5><p class="muted mb-0">Generate adaptive MCQ assessments from any course.</p></div><a href="{{url_for('admin_ai_assessment')}}" class="btn btn-gradient"><i class="bi bi-stars me-1"></i>Open</a></div></div><div class="row align-items-center">
+  <div class="row align-items-center">
     <div class="col-lg-8">
       <div class="eyebrow">ADMIN • LEARNING ECOSYSTEM</div>
       <h2 class="display-6 fw-bold mt-2 mb-2">Shape a smarter learning experience.</h2>
@@ -13,6 +13,7 @@
     <div class="col-lg-4 text-end d-none d-lg-block"><i class="bi bi-diagram-3-fill" style="font-size:82px;opacity:.88"></i></div>
   </div>
 </div>
+<div class="chart-card p-4 mb-4" id="ai-assessments"><div class="d-flex align-items-center justify-content-between gap-3"><div><div class="eyebrow">AI TOOL</div><h5 class="mb-1">AI Assessment Studio</h5><p class="muted mb-0">Generate adaptive MCQ assessments from any course.</p></div><a href="{{url_for('admin_ai_assessment')}}" class="btn btn-gradient"><i class="bi bi-stars me-1"></i>Open studio</a></div></div>
 <div class="dashboard-head"><div><div class="eyebrow">ADMIN CONTROL CENTER</div><h1>Platform overview</h1><p class="muted">Monitor courses, learners and platform activity from one workspace.</p></div><a class="btn btn-gradient" href="{{url_for('admin_course_new')}}"><i class="bi bi-plus-lg"></i> Create course</a></div>
 <div class="row g-3">
 {% for icon,label,value in [('bi-people-fill','Total Students',stats['students']),('bi-collection-play-fill','Total Courses',stats['courses']),('bi-broadcast-pin','Published Courses',stats['published']),('bi-person-check-fill','Enrollments',stats['enrollments'])] %}
