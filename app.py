@@ -8,7 +8,8 @@ from functools import wraps
 
 try:
     from dotenv import load_dotenv
-    load_dotenv()
+    # Load .env next to app.py (works no matter which folder the app is started from).
+    load_dotenv(os.path.join(os.path.abspath(os.path.dirname(__file__)), ".env"))
 except ImportError:
     pass
 
@@ -20,6 +21,8 @@ DB_PATH = os.path.join(BASE_DIR, "learninglearning.db")
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or "dev-only-change-this-secret-key"
+if not os.environ.get("SECRET_KEY"):
+    print("WARNING: SECRET_KEY is not set; using an insecure development key. Set it in .env before deploying.")
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "0") == "1"
@@ -38,6 +41,13 @@ except Exception:
 
 # Read model from the environment; fall back to a known-good public alias.
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or os.environ.get("GOOGLE_GENAI_MODEL") or "gemini-2.0-flash"
+
+# The video page reports progress every ~15 s; never credit more playback than this per report.
+MAX_PLAYBACK_REPORT_SECONDS = 60
+# Learner-triggered Gemini generations allowed per rolling 24 hours (protects the API quota).
+STUDENT_AI_DAILY_LIMIT = int(os.environ.get("STUDENT_AI_DAILY_LIMIT", "5"))
+LEVELS = ("beginner", "intermediate", "advanced")
+DIFFICULTIES = ("adaptive",) + LEVELS
 
 if GEMINI_SDK_AVAILABLE:
     class AIQuestion(BaseModel):
@@ -299,12 +309,22 @@ def init_db():
     if "created_at" not in cols:
         db.execute("ALTER TABLE users ADD COLUMN created_at TEXT")
         db.execute("UPDATE users SET created_at=? WHERE created_at IS NULL", (datetime.now().isoformat(),))
+    # Learner-generated assessments are private to that learner (NULL = course-wide, admin-created).
+    if "created_for" not in {r[1] for r in db.execute("PRAGMA table_info(assessments)").fetchall()}:
+        db.execute("ALTER TABLE assessments ADD COLUMN created_for INTEGER REFERENCES users(id) ON DELETE CASCADE")
+    # Daily goals track real watch time in seconds; completed_minutes is derived from it.
+    if "completed_seconds" not in {r[1] for r in db.execute("PRAGMA table_info(daily_learning_goals)").fetchall()}:
+        db.execute("ALTER TABLE daily_learning_goals ADD COLUMN completed_seconds REAL NOT NULL DEFAULT 0")
 
     # Create the first administrator from environment variables. No demo student is created.
     admin_email = os.environ.get("ADMIN_EMAIL", "admin@adaptivelearn.local").strip().lower()
-    admin_password = os.environ.get("ADMIN_PASSWORD", "ChangeMe@123!")
     admin_name = os.environ.get("ADMIN_NAME", "Platform Administrator")
     if not db.execute("SELECT id FROM users WHERE email=?", (admin_email,)).fetchone():
+        admin_password = os.environ.get("ADMIN_PASSWORD")
+        if not admin_password:
+            # Never ship a guessable default; print a one-time random password instead.
+            admin_password = secrets.token_urlsafe(12)
+            print(f"Created admin {admin_email} with generated password: {admin_password}  (set ADMIN_PASSWORD to choose one)")
         db.execute("""INSERT INTO users(name,email,password_hash,role,skill_level,career_goal,created_at)
                       VALUES(?,?,?,?,?,?,?)""", (admin_name, admin_email, generate_password_hash(admin_password),
                       "admin", "advanced", "Learning Platform Administration", datetime.now().isoformat()))
@@ -359,11 +379,15 @@ def init_db():
     db.commit()
 
 
+_db_ready_for = None
+
+
 def ensure_database():
-    if not os.path.exists(DB_PATH):
-        os.makedirs(BASE_DIR, exist_ok=True)
-        with app.app_context():
-            init_db()
+    """Create or migrate the database once per process (also covers `flask run`)."""
+    global _db_ready_for
+    if _db_ready_for != app.config["DATABASE"]:
+        init_db()
+        _db_ready_for = app.config["DATABASE"]
 
 
 @app.before_request
@@ -390,15 +414,16 @@ def csrf_protect():
     """Reject mutating requests that do not carry a valid CSRF token."""
     if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
         return
-    if request.endpoint in CSRF_EXEMPT_ENDPOINTS:
+    if request.endpoint in CSRF_EXEMPT_ENDPOINTS or not app.config.get("CSRF_ENABLED", True):
         return
-    # JSON API endpoints receive the token in a custom header.
-    if request.is_json:
-        token = request.headers.get("X-CSRF-Token", "")
-    else:
-        token = request.form.get("_csrf_token", "")
+    # fetch() calls send the token in a custom header (with or without a JSON body);
+    # regular HTML forms send it as a hidden field.
+    header_token = request.headers.get("X-CSRF-Token")
+    token = header_token or request.form.get("_csrf_token", "")
     expected = session.get("_csrf_token", "")
     if not expected or not secrets.compare_digest(token, expected):
+        if header_token is not None or request.is_json:
+            return jsonify({"ok": False, "message": "Your session expired. Refresh the page and try again."}), 403
         abort(403, description="CSRF token missing or invalid.")
 
 
@@ -582,11 +607,26 @@ def clean_option_filter(text):
     return clean_option_text(text)
 
 
-def save_assessment(course_id, quiz, difficulty="adaptive"):
+def visible_assessment_sql(alias=""):
+    """SQL filter: course-wide assessments plus the learner's own private ones."""
+    p = f"{alias}." if alias else ""
+    return f"({p}created_for IS NULL OR {p}created_for=?)"
+
+
+def recalculate_skill_level(student_id, window=5):
+    """Skill level follows the average of recent assessments, so one bad day doesn't reset a learner."""
+    rows = get_db().execute("SELECT score FROM assessment_attempts WHERE student_id=? ORDER BY completed_at DESC, id DESC LIMIT ?",
+                            (student_id, window)).fetchall()
+    if not rows:
+        return "beginner"
+    return calculate_level(sum(r["score"] for r in rows) / len(rows))
+
+
+def save_assessment(course_id, quiz, difficulty="adaptive", created_for=None):
     db = get_db()
-    cur = db.execute("""INSERT INTO assessments(course_id,title,instructions,difficulty,question_count,generated_by,status,created_at)
-                       VALUES(?,?,?,?,?,'gemini','published',?)""",
-                     (course_id, quiz.title, quiz.instructions, difficulty, len(quiz.questions), datetime.now().isoformat()))
+    cur = db.execute("""INSERT INTO assessments(course_id,title,instructions,difficulty,question_count,generated_by,status,created_at,created_for)
+                       VALUES(?,?,?,?,?,'gemini','published',?,?)""",
+                     (course_id, quiz.title, quiz.instructions, difficulty, len(quiz.questions), datetime.now().isoformat(), created_for))
     assessment_id = cur.lastrowid
     for q in quiz.questions:
         answer = str(q.correct_answer).strip().upper()
@@ -1090,14 +1130,21 @@ def enroll(course_id):
 @role_required("student")
 def learn_course(course_id):
     db = get_db()
-    enrollment = db.execute("SELECT e.*,c.* FROM enrollments e JOIN courses c ON c.id=e.course_id WHERE e.student_id=? AND e.course_id=?", (session["user_id"], course_id)).fetchone()
+    # Select course columns explicitly: `e.*,c.*` made course['id'] resolve to the enrollment id.
+    enrollment = db.execute("""SELECT c.*, e.progress, e.completed, e.last_watched, e.enrolled_at
+                               FROM enrollments e JOIN courses c ON c.id=e.course_id
+                               WHERE e.student_id=? AND e.course_id=?""", (session["user_id"], course_id)).fetchone()
     if not enrollment:
         flash("Enroll in this course first.", "warning"); return redirect(url_for("course_catalog"))
     checkpoints = db.execute("SELECT * FROM checkpoints WHERE course_id=? ORDER BY timestamp_seconds", (course_id,)).fetchall()
     attempts = db.execute("""SELECT ca.*,cp.timestamp_seconds FROM checkpoint_attempts ca JOIN checkpoints cp ON cp.id=ca.checkpoint_id
                             WHERE ca.student_id=? AND cp.course_id=?""", (session["user_id"], course_id)).fetchall()
-    assessments = db.execute("SELECT * FROM assessments WHERE course_id=? AND status='published' ORDER BY created_at DESC", (course_id,)).fetchall()
-    return render_template("learn.html", course=enrollment, checkpoints=checkpoints, attempts=attempts, assessments=assessments)
+    passed_ids = [a["checkpoint_id"] for a in attempts if a["correct"]]
+    assessments = db.execute(f"""SELECT * FROM assessments WHERE course_id=? AND status='published'
+                                AND {visible_assessment_sql()} ORDER BY created_at DESC""",
+                             (course_id, session["user_id"])).fetchall()
+    return render_template("learn.html", course=enrollment, checkpoints=checkpoints, attempts=attempts,
+                           passed_ids=passed_ids, assessments=assessments)
 
 
 @app.route("/api/checkpoint", methods=["POST"])
@@ -1107,23 +1154,29 @@ def checkpoint():
     data = request.get_json(silent=True) or {}; checkpoint_id = data.get("checkpoint_id"); answer = str(data.get("answer", "")).upper()
     db = get_db(); cp = db.execute("SELECT * FROM checkpoints WHERE id=?", (checkpoint_id,)).fetchone()
     if not cp: return jsonify({"ok": False, "message": "Checkpoint not found."}), 404
-    existing = db.execute("SELECT * FROM checkpoint_attempts WHERE student_id=? AND checkpoint_id=?", (session["user_id"], checkpoint_id)).fetchone()
-    correct = answer == cp["correct_option"].upper()
-    if existing: correct = bool(existing["correct"])
-    else: db.execute("INSERT INTO checkpoint_attempts(student_id,checkpoint_id,correct,attempted_at) VALUES(?,?,?,?)", (session["user_id"], checkpoint_id, int(correct), datetime.now().isoformat()))
-    if correct:
+    student_id = session["user_id"]
+    if not db.execute("SELECT 1 FROM enrollments WHERE student_id=? AND course_id=?", (student_id, cp["course_id"])).fetchone():
+        return jsonify({"ok": False, "message": "Enroll in this course first."}), 403
+    existing = db.execute("SELECT * FROM checkpoint_attempts WHERE student_id=? AND checkpoint_id=?", (student_id, cp["id"])).fetchone()
+    already_passed = bool(existing and existing["correct"])
+    correct = already_passed or answer == cp["correct_option"].upper()
+    now = datetime.now().isoformat()
+    # Only the first correct answer counts as "newly passed"; wrong answers can be retried.
+    newly_passed = correct and not already_passed
+    if existing is None:
+        db.execute("INSERT INTO checkpoint_attempts(student_id,checkpoint_id,correct,attempted_at) VALUES(?,?,?,?)",
+                   (student_id, cp["id"], int(correct), now))
+    elif newly_passed:
+        db.execute("UPDATE checkpoint_attempts SET correct=1, attempted_at=? WHERE id=?", (now, existing["id"]))
+    if newly_passed:
         # Gamification + automated attendance: a verified checkpoint is both
-        # a learning event and the attendance trigger.
-        already_awarded = db.execute(
-            "SELECT 1 FROM gamification_events WHERE student_id=? AND event_type=? AND description=? LIMIT 1",
-            (session["user_id"], "checkpoint", "Completed a video checkpoint successfully.")
-        ).fetchone()
-        if not already_awarded:
-            award_points(session["user_id"], 10, "checkpoint", "Completed a video checkpoint successfully.")
+        # a learning event and the attendance trigger. Points are awarded once per checkpoint.
+        award_points(student_id, 10, "checkpoint", f"Completed video checkpoint #{cp['id']} successfully.")
         db.execute("UPDATE daily_learning_goals SET completed_checkpoints=MIN(target_checkpoints,completed_checkpoints+1) WHERE student_id=? AND goal_date=?",
-                   (session["user_id"], date.today().isoformat()))
-        db.execute("INSERT OR IGNORE INTO attendance(student_id,course_id,attendance_date,status) VALUES(?,?,?,'present')", (session["user_id"], cp["course_id"], date.today().isoformat()))
-        update_streak(session["user_id"])
+                   (student_id, date.today().isoformat()))
+    if correct:
+        db.execute("INSERT OR IGNORE INTO attendance(student_id,course_id,attendance_date,status) VALUES(?,?,?,'present')", (student_id, cp["course_id"], date.today().isoformat()))
+        update_streak(student_id)
     db.commit()
     completed = db.execute("""SELECT COUNT(*) n FROM checkpoint_attempts ca JOIN checkpoints cp ON cp.id=ca.checkpoint_id
                               WHERE ca.student_id=? AND cp.course_id=? AND ca.correct=1""", (session["user_id"], cp["course_id"])).fetchone()["n"]
@@ -1136,9 +1189,39 @@ def checkpoint():
 @role_required("student")
 def update_progress(course_id):
     data = request.get_json(silent=True) or {}
-    progress = max(0, min(100, float(data.get("progress", 0)))); watched = max(0, float(data.get("watched_seconds", 0)))
-    db = get_db(); db.execute("UPDATE enrollments SET progress=?,last_watched=?,completed=? WHERE student_id=? AND course_id=?", (progress, watched, int(progress >= 95), session["user_id"], course_id)); db.commit(); update_streak(session["user_id"])
-    return jsonify({"ok": True, "progress": progress})
+    try:
+        progress = max(0.0, min(100.0, float(data.get("progress", 0))))
+        watched = max(0.0, float(data.get("watched_seconds", 0)))
+        # Real playback time since the last report (seeking is not counted by the client).
+        played = max(0.0, min(MAX_PLAYBACK_REPORT_SECONDS, float(data.get("played_seconds", 0))))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "message": "Invalid progress data."}), 400
+    student_id = session["user_id"]
+    db = get_db()
+    enrollment = db.execute("SELECT progress, completed FROM enrollments WHERE student_id=? AND course_id=?", (student_id, course_id)).fetchone()
+    if not enrollment:
+        return jsonify({"ok": False, "message": "Enroll in this course first."}), 403
+    # Progress never goes backwards when a learner rewatches earlier parts.
+    progress = max(progress, enrollment["progress"] or 0)
+    was_completed = bool(enrollment["completed"])
+    total_cp = db.execute("SELECT COUNT(*) n FROM checkpoints WHERE course_id=?", (course_id,)).fetchone()["n"]
+    passed_cp = db.execute("""SELECT COUNT(*) n FROM checkpoint_attempts ca JOIN checkpoints cp ON cp.id=ca.checkpoint_id
+                              WHERE ca.student_id=? AND cp.course_id=? AND ca.correct=1""", (student_id, course_id)).fetchone()["n"]
+    # Verified learning: watching to the end is not enough; every checkpoint must be passed.
+    completed = progress >= 95 and passed_cp >= total_cp
+    db.execute("UPDATE enrollments SET progress=?,last_watched=?,completed=MAX(completed,?) WHERE student_id=? AND course_id=?",
+               (progress, watched, int(completed), student_id, course_id))
+    if played > 0:
+        sync_daily_goal(student_id)
+        db.execute("""UPDATE daily_learning_goals SET completed_seconds=completed_seconds+?,
+                      completed_minutes=CAST((completed_seconds+?)/60 AS INTEGER)
+                      WHERE student_id=? AND goal_date=?""", (played, played, student_id, date.today().isoformat()))
+    if completed and not was_completed:
+        award_points(student_id, 50, "course_complete", f"Completed course #{course_id} with all checkpoints verified.")
+        create_notification(student_id, "Course completed", "You finished the course and passed every checkpoint. Great work!", "success")
+    db.commit(); update_streak(student_id)
+    return jsonify({"ok": True, "progress": progress, "completed": bool(completed or was_completed),
+                    "checkpoints_passed": passed_cp, "checkpoints_total": total_cp})
 
 
 # ---------------- AI ASSESSMENTS ----------------
@@ -1152,11 +1235,22 @@ def student_generate_assessment(course_id):
     if not enrolled:
         return jsonify({"ok": False, "message": "Enroll in this course first."}), 403
     data = request.get_json(silent=True) or {}
-    count = max(5, min(30, int(data.get("question_count", 10))))
+    try:
+        count = max(5, min(30, int(data.get("question_count", 10))))
+    except (TypeError, ValueError):
+        count = 10
     difficulty = str(data.get("difficulty", "adaptive"))
+    if difficulty not in DIFFICULTIES:
+        difficulty = "adaptive"
+    since = (datetime.now() - timedelta(days=1)).isoformat()
+    used = db.execute("""SELECT COUNT(*) n FROM ai_generation_logs
+                         WHERE student_id=? AND admin_id IS NULL AND status<>'failed' AND created_at>=?""",
+                      (student_id, since)).fetchone()["n"]
+    if used >= STUDENT_AI_DAILY_LIMIT:
+        return jsonify({"ok": False, "message": f"You've reached today's limit of {STUDENT_AI_DAILY_LIMIT} AI quizzes. Retake an existing quiz or try again tomorrow."}), 429
     try:
         quiz = generate_ai_quiz(student_id, course_id, count, difficulty)
-        assessment_id = save_assessment(course_id, quiz, difficulty)
+        assessment_id = save_assessment(course_id, quiz, difficulty, created_for=student_id)
         return jsonify({"ok": True, "assessment_id": assessment_id, "question_count": len(quiz.questions)})
     except Exception as exc:
         return jsonify({"ok": False, "message": str(exc)}), 500
@@ -1170,7 +1264,8 @@ def student_assessments(course_id):
     enrolled = db.execute("SELECT 1 FROM enrollments WHERE student_id=? AND course_id=?", (student_id, course_id)).fetchone()
     if not enrolled: flash("Enroll in the course before taking an assessment.", "warning"); return redirect(url_for("course_catalog"))
     course = db.execute("SELECT * FROM courses WHERE id=?", (course_id,)).fetchone()
-    assessments = db.execute("SELECT * FROM assessments WHERE course_id=? AND status='published' ORDER BY created_at DESC", (course_id,)).fetchall()
+    assessments = db.execute(f"SELECT * FROM assessments WHERE course_id=? AND status='published' AND {visible_assessment_sql()} ORDER BY created_at DESC",
+                             (course_id, student_id)).fetchall()
     attempts = db.execute("SELECT * FROM assessment_attempts WHERE student_id=? AND assessment_id IN (SELECT id FROM assessments WHERE course_id=?) ORDER BY completed_at DESC", (student_id, course_id)).fetchall()
     return render_template("student_assessments.html", course=course, assessments=assessments, attempts=attempts, user=current_user())
 
@@ -1180,7 +1275,8 @@ def student_assessments(course_id):
 @role_required("student")
 def take_assessment(assessment_id):
     db = get_db(); student_id = session["user_id"]
-    assessment = db.execute("SELECT a.*,c.title course_title,c.id course_id FROM assessments a JOIN courses c ON c.id=a.course_id WHERE a.id=? AND a.status='published'", (assessment_id,)).fetchone()
+    assessment = db.execute(f"""SELECT a.*,c.title course_title,c.id course_id FROM assessments a JOIN courses c ON c.id=a.course_id
+                               WHERE a.id=? AND a.status='published' AND {visible_assessment_sql('a')}""", (assessment_id, student_id)).fetchone()
     if not assessment or not db.execute("SELECT 1 FROM enrollments WHERE student_id=? AND course_id=?", (student_id, assessment["course_id"])).fetchone():
         flash("Assessment unavailable.", "danger"); return redirect(url_for("student_dashboard"))
     questions = db.execute("SELECT id,question,option_a,option_b,option_c,option_d,difficulty,topic FROM assessment_questions WHERE assessment_id=? ORDER BY id", (assessment_id,)).fetchall()
@@ -1191,9 +1287,20 @@ def take_assessment(assessment_id):
 @login_required
 @role_required("student")
 def submit_assessment(assessment_id):
-    data = request.get_json(silent=True) or {}; answers = data.get("answers", {}); completion_seconds = max(0, float(data.get("completion_seconds", 0)))
-    db = get_db(); assessment = db.execute("SELECT * FROM assessments WHERE id=? AND status='published'", (assessment_id,)).fetchone()
+    data = request.get_json(silent=True) or {}
+    answers = data.get("answers", {})
+    if not isinstance(answers, dict):
+        return jsonify({"ok": False, "message": "Invalid answers."}), 400
+    try:
+        completion_seconds = max(0.0, float(data.get("completion_seconds", 0)))
+    except (TypeError, ValueError):
+        completion_seconds = 0.0
+    db = get_db()
+    assessment = db.execute(f"SELECT * FROM assessments WHERE id=? AND status='published' AND {visible_assessment_sql()}",
+                            (assessment_id, session["user_id"])).fetchone()
     if not assessment: return jsonify({"ok": False, "message": "Assessment not found."}), 404
+    if not db.execute("SELECT 1 FROM enrollments WHERE student_id=? AND course_id=?", (session["user_id"], assessment["course_id"])).fetchone():
+        return jsonify({"ok": False, "message": "Enroll in this course first."}), 403
     questions = db.execute("SELECT * FROM assessment_questions WHERE assessment_id=? ORDER BY id", (assessment_id,)).fetchall()
     if not questions: return jsonify({"ok": False, "message": "This assessment has no questions."}), 400
     correct_count = 0; answer_rows = []
@@ -1222,11 +1329,12 @@ def submit_assessment(assessment_id):
         else:
             db.execute("INSERT INTO learner_topic_performance(student_id,course_id,topic,attempts,correct_answers,accuracy,strength_level,last_updated) VALUES(?,?,?,?,?,?,?,?)", (session["user_id"],assessment["course_id"],topic,attempts_n,correct_n,accuracy,strength,now))
     db.execute("INSERT INTO quiz_results(student_id,course_id,score,completion_seconds,taken_at) VALUES(?,?,?,?,?)", (session["user_id"], assessment["course_id"], score, completion_seconds, now))
-    db.execute("UPDATE users SET skill_level=? WHERE id=?", (calculate_level(score), session["user_id"]))
+    new_level = recalculate_skill_level(session["user_id"])
+    db.execute("UPDATE users SET skill_level=? WHERE id=?", (new_level, session["user_id"]))
     award_points(session["user_id"], max(5, int(score // 10)), "assessment", f"Completed an AI assessment with a {score:.0f}% score.")
     create_notification(session["user_id"], "Assessment analyzed", f"Your latest score is {score:.0f}%. Your personalized learning path has been refreshed.", "success")
     db.commit(); update_streak(session["user_id"])
-    return jsonify({"ok": True, "score": score, "correct": correct_count, "total": len(questions), "skill_level": calculate_level(score), "attempt_id": attempt_id})
+    return jsonify({"ok": True, "score": score, "correct": correct_count, "total": len(questions), "skill_level": new_level, "attempt_id": attempt_id})
 
 
 @app.route("/student/assessment/result/<int:attempt_id>")
@@ -1331,13 +1439,34 @@ def admin_dashboard():
     return render_template("admin_dashboard.html", stats=stats, courses=courses, messages=messages, unread_messages=unread_messages)
 
 
+def parse_course_form(form):
+    """Validate the course form. Returns (values_tuple, error_message)."""
+    title = form.get("title", "").strip()
+    description = form.get("description", "").strip()
+    level = form.get("level", "beginner").strip().lower()
+    video_url = form.get("video_url", "").strip()
+    if len(title) < 3:
+        return None, "Course title must contain at least 3 characters."
+    if not description:
+        return None, "Course description is required."
+    if level not in LEVELS:
+        return None, "Choose a valid course level."
+    if video_url and not re.match(r"^(https?://|/static/)", video_url, re.I):
+        return None, "Video URL must start with http://, https:// or /static/."
+    return (title, description, form.get("category", "General").strip() or "General", level,
+            form.get("career_target", "").strip(), video_url, int(form.get("published") == "1")), None
+
+
 @app.route("/admin/course/new", methods=["GET","POST"])
 @login_required
 @role_required("admin")
 def admin_course_new():
     if request.method == "POST":
+        values, error = parse_course_form(request.form)
+        if error:
+            flash(error, "danger"); return render_template("course_form.html", course=None)
         db = get_db(); cur = db.execute("""INSERT INTO courses(title,description,category,level,career_target,video_url,published,created_at)
-          VALUES(?,?,?,?,?,?,?,?)""", (request.form["title"].strip(),request.form["description"].strip(),request.form.get("category","General").strip(),request.form["level"],request.form.get("career_target","").strip(),request.form.get("video_url","").strip(),int(request.form.get("published")=="1"),datetime.now().isoformat())); db.commit(); flash("Course created.","success"); return redirect(url_for("admin_course_edit",course_id=cur.lastrowid))
+          VALUES(?,?,?,?,?,?,?,?)""", values + (datetime.now().isoformat(),)); db.commit(); flash("Course created.","success"); return redirect(url_for("admin_course_edit",course_id=cur.lastrowid))
     return render_template("course_form.html", course=None)
 
 
@@ -1348,7 +1477,10 @@ def admin_course_edit(course_id):
     db=get_db(); course=db.execute("SELECT * FROM courses WHERE id=?",(course_id,)).fetchone()
     if not course: flash("Course not found.","danger"); return redirect(url_for("admin_dashboard"))
     if request.method=="POST":
-        db.execute("UPDATE courses SET title=?,description=?,category=?,level=?,career_target=?,video_url=?,published=? WHERE id=?",(request.form["title"].strip(),request.form["description"].strip(),request.form.get("category","General").strip(),request.form["level"],request.form.get("career_target","").strip(),request.form.get("video_url","").strip(),int(request.form.get("published")=="1"),course_id)); db.commit(); flash("Course updated.","success"); return redirect(url_for("admin_course_edit",course_id=course_id))
+        values, error = parse_course_form(request.form)
+        if error:
+            flash(error, "danger"); return redirect(url_for("admin_course_edit", course_id=course_id))
+        db.execute("UPDATE courses SET title=?,description=?,category=?,level=?,career_target=?,video_url=?,published=? WHERE id=?", values + (course_id,)); db.commit(); flash("Course updated.","success"); return redirect(url_for("admin_course_edit",course_id=course_id))
     checkpoints=db.execute("SELECT * FROM checkpoints WHERE course_id=? ORDER BY timestamp_seconds",(course_id,)).fetchall(); assessments=db.execute("SELECT * FROM assessments WHERE course_id=? ORDER BY created_at DESC",(course_id,)).fetchall()
     return render_template("course_form.html",course=course,checkpoints=checkpoints,assessments=assessments)
 
@@ -1364,7 +1496,25 @@ def admin_course_delete(course_id):
 @login_required
 @role_required("admin")
 def admin_checkpoint_add(course_id):
-    db=get_db(); db.execute("INSERT INTO checkpoints(course_id,timestamp_seconds,question,option_a,option_b,option_c,option_d,correct_option) VALUES(?,?,?,?,?,?,?,?)",(course_id,float(request.form["timestamp_seconds"]),request.form["question"].strip(),request.form["option_a"].strip(),request.form["option_b"].strip(),request.form["option_c"].strip(),request.form["option_d"].strip(),request.form["correct_option"].upper())); db.commit(); flash("Checkpoint added.","success"); return redirect(url_for("admin_course_edit",course_id=course_id))
+    db=get_db()
+    if not db.execute("SELECT 1 FROM courses WHERE id=?", (course_id,)).fetchone():
+        flash("Course not found.","danger"); return redirect(url_for("admin_dashboard"))
+    f = request.form
+    fields = [f.get(k, "").strip() for k in ("question","option_a","option_b","option_c","option_d")]
+    correct = f.get("correct_option", "").strip().upper()
+    try:
+        ts = float(f.get("timestamp_seconds", ""))
+    except ValueError:
+        ts = -1
+    if ts < 0:
+        flash("Checkpoint time must be a number of seconds (0 or more).","danger")
+    elif not all(fields):
+        flash("The checkpoint question and all four options are required.","danger")
+    elif correct not in {"A","B","C","D"}:
+        flash("Choose the correct option (A, B, C or D).","danger")
+    else:
+        db.execute("INSERT INTO checkpoints(course_id,timestamp_seconds,question,option_a,option_b,option_c,option_d,correct_option) VALUES(?,?,?,?,?,?,?,?)",(course_id,ts,*fields,correct)); db.commit(); flash("Checkpoint added.","success")
+    return redirect(url_for("admin_course_edit",course_id=course_id))
 
 
 @app.route("/admin/checkpoint/<int:checkpoint_id>/delete",methods=["POST"])
@@ -1380,10 +1530,11 @@ def admin_checkpoint_delete(checkpoint_id):
 @login_required
 @role_required("admin")
 def admin_ai_generate(course_id):
-    count=max(5,min(30,int(request.form.get("question_count",10)))); difficulty=request.form.get("difficulty","adaptive")
+    count=max(5,min(30,request.form.get("question_count",type=int) or 10))
+    difficulty=request.form.get("difficulty","adaptive")
+    if difficulty not in DIFFICULTIES: difficulty="adaptive"
     # Use an admin's context while generating a course-level assessment. The generator uses a real learner profile only if available.
-    learner=request.form.get("student_id")
-    student_id=int(learner) if learner else None
+    student_id=request.form.get("student_id",type=int)
     # Course-level generation intentionally works without an enrolled learner.
     try:
         quiz=generate_ai_quiz(student_id,course_id,count,difficulty,admin_id=session["user_id"]); aid=save_assessment(course_id,quiz,difficulty); flash(f"AI assessment generated with {len(quiz.questions)} questions.","success")
@@ -1487,5 +1638,5 @@ def admin_ai_assessment():
 if __name__ == "__main__":
     with app.app_context():
         init_db()
-    app.run(debug=True, host="127.0.0.1", port=5000)
+    app.run(debug=os.environ.get("FLASK_DEBUG", "0") == "1", host="127.0.0.1", port=5000)
 

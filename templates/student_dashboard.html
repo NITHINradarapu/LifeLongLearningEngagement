@@ -65,7 +65,7 @@
             <span>{{c['category']}} · {{c['level']|capitalize}}</span>
             <small><i class="bi bi-stars"></i> {{c['recommendation_reason']}}</small>
           </div>
-          <a href="{{url_for('enroll',course_id=c['id'])}}" class="path-action">Start</a>
+          <form method="post" action="{{url_for('enroll',course_id=c['id'])}}" class="d-inline"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit" class="path-action border-0">Start</button></form>
         </div>
       {% else %}
         <div class="notification-empty">Complete a course or assessment to unlock more personalized recommendations.</div>
@@ -79,7 +79,7 @@
       <div class="goal-value">{{goal['completed_checkpoints']}}/{{goal['target_checkpoints']}}</div>
       <p class="muted">verified checkpoints completed today</p>
       <div class="progress"><div class="progress-bar" style="width:{{[goal['completed_checkpoints']/goal['target_checkpoints']*100,100]|min}}%"></div></div>
-      <div class="goal-footer"><span><i class="bi bi-clock"></i> {{goal['target_minutes']}} min target</span><span>{{gamification['points']}} XP</span></div>
+      <div class="goal-footer"><span><i class="bi bi-clock"></i> {{goal['completed_minutes']}}/{{goal['target_minutes']}} min today</span><span>{{gamification['points']}} XP</span></div>
     </div>
   </div>
 </div>

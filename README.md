@@ -92,7 +92,7 @@ For examination, panel reviews, or testing, the system provides pre-configured r
 ### 1. Platform Administrator / Instructor Portal
 - **URL:** `http://127.0.0.1:5000/login`
 - **Email:** `admin@adaptivelearn.local`
-- **Password:** `ChangeMe@123!`
+- **Password:** `ChangeMe@123!` (the `ADMIN_PASSWORD` value from `.env.example`; set it in `.env` before the first run. If no password is set, a random one is generated and printed in the console.)
 - **Key Modules to Test:**
   - **Overview Dashboard:** Global enrollment counts, course catalogs, student rosters.
   - **AI Assessment Generation:** Navigate to any course and trigger on-demand Gemini 2.0 quiz synthesis.
@@ -102,9 +102,10 @@ For examination, panel reviews, or testing, the system provides pre-configured r
 ### 2. Student / Learner Portal
 - **Registration:** Visit `/register` to create a new profile with a declared career goal (e.g., *Software Developer*, *Data Analyst*).
 - **Key Modules to Test:**
-  - **Active Video Learning:** Open an enrolled course; observe video playback auto-pausing at checkpoint timestamps.
+  - **Active Video Learning:** Open an enrolled course; observe video playback auto-pausing at checkpoint timestamps. Seeking past an unanswered checkpoint jumps back to it, wrong answers can be retried, and a course is only marked complete once the video is watched **and** every checkpoint is passed.
+  - **Private Adaptive Quizzes:** Quizzes a learner generates are visible only to that learner (default limit: 5 per day).
   - **Topic Analytics (`/analytics`):** View real-time mastery classification (*Developing*, *Proficient*, *Mastered*).
-  - **Daily Goal & Streaks:** View daily study target minute progress and consecutive-day streaks.
+  - **Daily Goal & Streaks:** View today's tracked learning minutes against the daily target, plus consecutive-day streaks.
 
 ---
 
@@ -113,18 +114,20 @@ For examination, panel reviews, or testing, the system provides pre-configured r
 | Route | Role | Description |
 |---|---|---|
 | `/` | Public | Platform landing page highlighting lifelong learning features |
-| `/login` & `/register` | Public | Authentication with CSRF protection and password hashing |
+| `/login` & `/register` | Public | Authentication with password hashing |
 | `/student/dashboard` | Student | Learner hub: active courses, habit streaks, daily goals, achievements |
+| `/student/learning-path` | Student | Personalized course recommendations with reasons |
 | `/courses` | Student | Course discovery and catalog exploration |
-| `/courses/<id>/learn` | Student | Active in-video player with timestamped conceptual checkpoints |
-| `/checkpoint/<id>/attempt` | Student | Interactive checkpoint response submission |
-| `/assessment/<id>/take` | Student | Dynamic assessment examination interface |
-| `/analytics` | Student | Granular topic mastery diagnostics and accuracy trajectories |
-| `/contact-admin` | Student | Direct two-way messaging with course mentors |
-| `/admin/dashboard` | Admin | Instructor hub: curriculum management, at-risk alerts, AI studio |
-| `/admin/course/new` | Admin | Course authoring and in-video checkpoint insertion |
-| `/admin/course/<id>/ai-assessment`| Admin | AI-assisted quiz generation using Google Gemini 2.0 |
-| `/admin/student/<id>` | Admin | Deep student inspection with topic heatmaps and intervention alerts |
+| `/student/course/<id>` | Student | In-video player with timestamped checkpoints that gate progress |
+| `/api/checkpoint` | Student | Checkpoint answer submission (marks attendance, awards XP) |
+| `/student/assessments/<course_id>` | Student | Course assessments and generation of a new adaptive AI quiz |
+| `/student/assessment/<id>` | Student | Assessment examination interface |
+| `/analytics` | Student | Topic mastery diagnostics and score trends |
+| `/contact-admin` | Student | Two-way messaging with the administrator |
+| `/admin` | Admin | Instructor hub: curriculum management, messages, notifications |
+| `/admin/course/new`, `/admin/course/<id>/edit` | Admin | Course authoring and in-video checkpoint insertion |
+| `/admin/ai-assessment` | Admin | AI-assisted quiz generation using Google Gemini |
+| `/admin/students`, `/admin/student/<id>` | Admin | Learner roster and per-learner progress, quizzes and topics |
 
 ---
 
@@ -135,6 +138,8 @@ For examination, panel reviews, or testing, the system provides pre-configured r
 3. **Relational Integrity:** SQLite configured with `PRAGMA foreign_keys = ON` and explicit `ON DELETE CASCADE` constraints across all dependent records.
 4. **LLM Determinism & Guardrails:** Large Language Model outputs are bound to strict **Pydantic schemas** (`BaseModel`, `Field`) using the official `google-genai` SDK, preventing hallucinated keys and malformed JSON from reaching the database.
 5. **Session Management:** Secure HTTP-only cookies with `SameSite=Lax` cookie flags preventing session hijacking.
+6. **Configuration from the environment:** API keys, secret key and admin password come only from `.env` / environment variables, never from source code. Debug mode is off unless `FLASK_DEBUG=1`.
+7. **Least privilege for learner data:** learner-generated quizzes are private, quiz submission and checkpoints require enrollment, and a per-learner daily limit protects the Gemini quota.
 
 ---
 
@@ -144,7 +149,8 @@ For examination, panel reviews, or testing, the system provides pre-configured r
 c:\LifelongLearningEngagement\
 ├── app.py                             # Core Flask application, DB schemas, AI services, and routes
 ├── init_database.py                   # Database initialization script
-├── test_suite.py                      # Unittest verification suite (100% passing)
+├── test_suite.py                      # Unittest suite: auth, CSRF, routing (uses a temporary DB)
+├── tests/test_app.py                  # Pytest suite: checkpoints, completion, goals, assessments, security
 ├── requirements.txt                   # Production Python dependencies
 ├── .env.example                       # Environment variables template
 ├── learninglearning.db                # SQLite database with relational foreign-key cascades
@@ -188,8 +194,12 @@ python app.py
 ```
 Open your browser at `http://127.0.0.1:5000`.
 
-### 4. Run Test Suite
+### 4. Run Test Suites
 ```powershell
+pip install -r requirements-dev.txt
 python -m unittest test_suite.py
+python -m pytest -q tests
 ```
-*(All 7 comprehensive security, authentication, and routing unit tests pass with `OK`)*.
+Both suites use temporary databases, so they never modify `learninglearning.db`. Gemini is replaced with a fake generator in `tests/`, so no API key is needed.
+- `test_suite.py` (7 tests): public pages, CSRF rejection, admin login, student registration, role isolation, schema integrity, course creation.
+- `tests/test_app.py` (14 tests): checkpoint retries and once-per-checkpoint XP, verified course completion, progress that never goes backwards, daily-minute tracking, private and rate-limited AI quizzes, enrollment checks, averaged skill level, CSRF on forms and `fetch()` calls, admin input validation, page rendering.

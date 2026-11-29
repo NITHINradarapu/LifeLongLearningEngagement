@@ -2,12 +2,27 @@ import os
 import unittest
 import sqlite3
 import re
+import tempfile
+
+# These tests sign in with the documented demo admin account.
+os.environ.setdefault("ADMIN_EMAIL", "admin@adaptivelearn.local")
+os.environ.setdefault("ADMIN_PASSWORD", "ChangeMe@123!")
+
 from app import app, init_db, get_db
 
 class LifelongLearningEngagementTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         app.config["TESTING"] = True
+        # Use a throwaway database so test users/courses never land in learninglearning.db.
+        cls._tmpdir = tempfile.TemporaryDirectory()
+        cls._real_db = app.config["DATABASE"]
+        app.config["DATABASE"] = os.path.join(cls._tmpdir.name, "test_suite.db")
+
+    @classmethod
+    def tearDownClass(cls):
+        app.config["DATABASE"] = cls._real_db
+        cls._tmpdir.cleanup()
 
     def setUp(self):
         self.client = app.test_client()

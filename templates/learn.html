@@ -15,28 +15,65 @@
 {% block scripts %}
 <script>
 const video=document.getElementById("learningVideo"), courseId=video.dataset.courseId, modal=document.getElementById("checkpointModal");
-const checkpoints=[{% for cp in checkpoints %}{id:{{cp['id']}},time:{{cp['timestamp_seconds']}},question:{{cp['question']|tojson}},a:{{cp['option_a']|tojson}},b:{{cp['option_b']|tojson}},c:{{cp['option_c']|tojson}},d:{{cp['option_d']|tojson}}},{% endfor %}];
-let done=new Set(), active=null;
-video.addEventListener("timeupdate",()=>{
+const checkpoints=[{% for cp in checkpoints %}{id:{{cp['id']}},time:{{cp['timestamp_seconds']}},question:{{cp['question']|tojson}},a:{{cp['option_a']|tojson}},b:{{cp['option_b']|tojson}},c:{{cp['option_c']|tojson}},d:{{cp['option_d']|tojson}}},{% endfor %}].sort((x,y)=>x.time-y.time);
+const done=new Set({{passed_ids|tojson}});
+const jsonHeaders={"Content-Type":"application/json","X-CSRF-Token":_csrfToken};
+let active=null, lastTime=video.currentTime, playedSinceReport=0, lastReport=0, reported={{course['progress']|tojson}};
+
+// Verified learning: the next unpassed checkpoint is a gate. Seeking past it jumps back to it.
+function nextGate(){return checkpoints.find(x=>!done.has(x.id));}
+function enforceGate(){
+ const gate=nextGate();
+ if(gate&&video.currentTime>=gate.time){
+  if(video.currentTime>gate.time+1.5)video.currentTime=gate.time;
+  if(active!==gate.id){active=gate.id;video.pause();openCP(gate);}
+  return true;
+ }
+ return false;
+}
+// Progress is reported every 15 s (and on pause/end), not on every timeupdate.
+function report(force){
  if(!video.duration)return;
- const p=Math.min(100,(video.currentTime/video.duration)*100);
- document.getElementById("progressBar").style.width=p+"%";document.getElementById("progressText").textContent=Math.round(p)+"%";
- fetch(`/api/progress/${courseId}`,{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":_csrfToken},body:JSON.stringify({progress:p,watched_seconds:video.currentTime})});
- const cp=checkpoints.find(x=>!done.has(x.id)&&video.currentTime>=x.time&&video.currentTime<=x.time+1.2);
- if(cp&&active!==cp.id){active=cp.id;video.pause();openCP(cp);}
+ const now=Date.now();
+ if(!force&&now-lastReport<15000)return;
+ lastReport=now;
+ const p=Math.min(100,(video.currentTime/video.duration)*100), played=Math.round(playedSinceReport);
+ playedSinceReport=0;
+ fetch(`/api/progress/${courseId}`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({progress:p,watched_seconds:video.currentTime,played_seconds:played})})
+  .then(r=>r.json()).then(d=>{if(d.ok){reported=d.progress;showProgress(d.progress);}}).catch(()=>{});
+}
+function showProgress(p){document.getElementById("progressBar").style.width=p+"%";document.getElementById("progressText").textContent=Math.round(p)+"%";}
+video.addEventListener("timeupdate",()=>{
+ const t=video.currentTime, d=t-lastTime; lastTime=t;
+ if(!video.paused&&!video.seeking&&d>0&&d<2)playedSinceReport+=d; // count real playback only, not seeks
+ if(!video.duration)return;
+ if(enforceGate())return;
+ showProgress(Math.max(reported,Math.min(100,(t/video.duration)*100)));
+ report(false);
 });
+video.addEventListener("seeked",()=>{lastTime=video.currentTime;enforceGate();});
+video.addEventListener("play",()=>{if(active!==null)video.pause();});
+video.addEventListener("pause",()=>report(true));
+video.addEventListener("ended",()=>report(true));
+window.addEventListener("pagehide",()=>report(true));
 function openCP(cp){
  document.getElementById("cpQuestion").textContent=cp.question;
- document.getElementById("cpFeedback").textContent="Answer correctly to unlock the next part of the video.";
- document.getElementById("cpFeedback").className="small mt-2 text-muted";
- document.getElementById("cpOptions").innerHTML=["A","B","C","D"].map(k=>`<button class="option-btn" data-a="${k}"><strong>${k}</strong> — ${cp[k.toLowerCase()]}</button>`).join("");
- modal.classList.add("show");
- document.querySelectorAll(".option-btn").forEach(b=>b.onclick=async()=>{
-  const r=await fetch("/api/checkpoint",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":_csrfToken},body:JSON.stringify({checkpoint_id:cp.id,answer:b.dataset.a})}),d=await r.json();
-  const f=document.getElementById("cpFeedback");
-  if(d.ok){done.add(cp.id);f.textContent="✓ Correct! Attendance checkpoint verified. Continuing…";f.className="small mt-2 text-success fw-bold";setTimeout(()=>{modal.classList.remove("show");active=null;video.play()},800)}
-  else{f.textContent="✗ Not quite. Try again.";f.className="small mt-2 text-danger fw-bold"}
+ const f=document.getElementById("cpFeedback");
+ f.textContent="Answer correctly to unlock the next part of the video.";
+ f.className="small mt-2 text-muted";
+ const box=document.getElementById("cpOptions"); box.replaceChildren();
+ ["A","B","C","D"].forEach(k=>{
+  // Build buttons with textContent so option text can never inject HTML.
+  const b=document.createElement("button"); b.className="option-btn"; b.dataset.a=k;
+  const s=document.createElement("strong"); s.textContent=k; b.append(s," — "+cp[k.toLowerCase()]);
+  b.onclick=async()=>{
+   const r=await fetch("/api/checkpoint",{method:"POST",headers:jsonHeaders,body:JSON.stringify({checkpoint_id:cp.id,answer:k})}),d=await r.json();
+   if(d.ok){done.add(cp.id);f.textContent="✓ Correct! Attendance checkpoint verified. Continuing…";f.className="small mt-2 text-success fw-bold";setTimeout(()=>{modal.classList.remove("show");active=null;video.play();report(true);},800)}
+   else{f.textContent=r.status!==200&&d.message?d.message:"✗ Not quite. Try again.";f.className="small mt-2 text-danger fw-bold"}
+  };
+  box.appendChild(b);
  });
+ modal.classList.add("show");
 }
 </script>
 {% endblock %}
