@@ -18,6 +18,12 @@
 {% for icon,label,value in [('bi-people-fill','Total Students',stats['students']),('bi-collection-play-fill','Total Courses',stats['courses']),('bi-broadcast-pin','Published Courses',stats['published']),('bi-person-check-fill','Enrollments',stats['enrollments'])] %}
 <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-icon"><i class="bi {{icon}}"></i></div><div class="stat-value">{{value}}</div><div class="stat-label">{{label}}</div></div></div>{% endfor %}
 </div>
+<div class="chart-card mt-4"><div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
+  <div><div class="eyebrow">ENGAGEMENT INTELLIGENCE</div><h3 class="mb-1">{{risk_summary['high']}} high-risk · {{risk_summary['medium']}} medium-risk learners</h3>
+    <p class="muted small mb-0">Nudge return rate (48 h): <strong>{{ '%.0f%%'|format(risk_summary['effectiveness']['return_rate']) if risk_summary['effectiveness']['return_rate'] is not none else 'no data yet' }}</strong>
+    {% for r in risk_summary['top'] if r['level'] != 'low' %}{% if loop.first %} · Most at risk: {% endif %}<a href="{{url_for('admin_student_detail', student_id=r['student']['id'])}}">{{r['student']['name']}}</a> ({{r['score']}}){{ ', ' if not loop.last }}{% endfor %}</p></div>
+  <a class="btn btn-gradient" href="{{url_for('admin_at_risk')}}"><i class="bi bi-activity me-1"></i>Open at-risk view</a>
+</div></div>
 <div class="row g-4 mt-1"><div class="col-xl-8"><div class="chart-card"><div class="section-title mt-0"><h3>Platform activity</h3><span class="badge-soft">Live database</span></div><div class="chart-wrap"><canvas id="adminChart"></canvas></div></div></div><div class="col-xl-4"><div class="chart-card h-100"><h3>Quick actions</h3><div class="d-grid gap-2 mt-3"><a class="btn btn-light text-start p-3 rounded-3" href="{{url_for('admin_course_new')}}"><i class="bi bi-plus-circle text-primary me-2"></i>Create a new course</a><a class="btn btn-light text-start p-3 rounded-3" href="{{url_for('admin_students')}}"><i class="bi bi-people text-primary me-2"></i>Review learners</a></div></div></div></div>
 <div class="row g-4 mt-1">
   <div class="col-xl-7">

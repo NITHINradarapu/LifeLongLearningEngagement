@@ -16,6 +16,8 @@ except ImportError:
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, g, abort
 from werkzeug.security import generate_password_hash, check_password_hash
 
+import engagement
+
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.path.join(BASE_DIR, "learninglearning.db")
 
@@ -48,6 +50,11 @@ MAX_PLAYBACK_REPORT_SECONDS = 60
 STUDENT_AI_DAILY_LIMIT = int(os.environ.get("STUDENT_AI_DAILY_LIMIT", "5"))
 LEVELS = ("beginner", "intermediate", "advanced")
 DIFFICULTIES = ("adaptive",) + LEVELS
+# Engagement risk engine (see engagement.py). The cycle re-scores every learner and
+# auto-nudges eligible ones at most once an hour. AUTO_NUDGE_LEVEL: high | medium | off.
+AUTO_NUDGE_LEVEL = os.environ.get("AUTO_NUDGE_LEVEL", "high").strip().lower()
+ENGAGEMENT_CYCLE_MINUTES = 60
+app.config["ENGAGEMENT_AUTORUN"] = os.environ.get("ENGAGEMENT_AUTORUN", "1") == "1"
 
 if GEMINI_SDK_AVAILABLE:
     class AIQuestion(BaseModel):
@@ -376,6 +383,7 @@ def init_db():
             created_at TEXT NOT NULL,
             FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE CASCADE
         )""")
+    engagement.init_schema(db)
     db.commit()
 
 
@@ -393,6 +401,29 @@ def ensure_database():
 @app.before_request
 def startup_database():
     ensure_database()
+
+
+_last_engagement_cycle = None
+
+
+@app.before_request
+def engagement_autorun():
+    """Run the risk/nudge cycle at most once per ENGAGEMENT_CYCLE_MINUTES.
+
+    It is triggered only by administrator page views (and by `flask engagement-cycle`,
+    which can be scheduled). Running it on a learner's own request would nudge them
+    at the moment they return and inflate the measured return rate."""
+    global _last_engagement_cycle
+    if not app.config.get("ENGAGEMENT_AUTORUN") or session.get("role") != "admin" or request.endpoint == "static":
+        return
+    now = datetime.now()
+    if _last_engagement_cycle and now - _last_engagement_cycle < timedelta(minutes=ENGAGEMENT_CYCLE_MINUTES):
+        return
+    _last_engagement_cycle = now
+    try:
+        engagement.run_cycle(get_db(), now, AUTO_NUDGE_LEVEL, email_sender=email_sender())
+    except sqlite3.Error as exc:  # never block a page because of the background job
+        app.logger.warning("Engagement cycle failed: %s", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -472,6 +503,12 @@ def current_user():
 @app.context_processor
 def inject_globals():
     return {"current_user": current_user()}
+
+
+def record_learning_action(user_id):
+    """A real learning action (not just signing in) within 48 h of a nudge counts as a successful return."""
+    engagement.mark_return(get_db(), user_id)
+    get_db().commit()
 
 
 def update_streak(user_id):
@@ -1119,7 +1156,7 @@ def enroll(course_id):
         flash("Course not available.", "danger"); return redirect(url_for("course_catalog"))
     try:
         db.execute("INSERT INTO enrollments(student_id,course_id,enrolled_at) VALUES(?,?,?)", (session["user_id"], course_id, datetime.now().isoformat()))
-        db.commit(); update_streak(session["user_id"]); flash("Course added to your learning plan.", "success")
+        db.commit(); update_streak(session["user_id"]); record_learning_action(session["user_id"]); flash("Course added to your learning plan.", "success")
     except sqlite3.IntegrityError:
         flash("You are already enrolled in this course.", "info")
     return redirect(url_for("student_dashboard"))
@@ -1177,6 +1214,7 @@ def checkpoint():
     if correct:
         db.execute("INSERT OR IGNORE INTO attendance(student_id,course_id,attendance_date,status) VALUES(?,?,?,'present')", (student_id, cp["course_id"], date.today().isoformat()))
         update_streak(student_id)
+    record_learning_action(student_id)
     db.commit()
     completed = db.execute("""SELECT COUNT(*) n FROM checkpoint_attempts ca JOIN checkpoints cp ON cp.id=ca.checkpoint_id
                               WHERE ca.student_id=? AND cp.course_id=? AND ca.correct=1""", (session["user_id"], cp["course_id"])).fetchone()["n"]
@@ -1220,6 +1258,8 @@ def update_progress(course_id):
         award_points(student_id, 50, "course_complete", f"Completed course #{course_id} with all checkpoints verified.")
         create_notification(student_id, "Course completed", "You finished the course and passed every checkpoint. Great work!", "success")
     db.commit(); update_streak(student_id)
+    if played > 0:
+        record_learning_action(student_id)
     return jsonify({"ok": True, "progress": progress, "completed": bool(completed or was_completed),
                     "checkpoints_passed": passed_cp, "checkpoints_total": total_cp})
 
@@ -1333,7 +1373,7 @@ def submit_assessment(assessment_id):
     db.execute("UPDATE users SET skill_level=? WHERE id=?", (new_level, session["user_id"]))
     award_points(session["user_id"], max(5, int(score // 10)), "assessment", f"Completed an AI assessment with a {score:.0f}% score.")
     create_notification(session["user_id"], "Assessment analyzed", f"Your latest score is {score:.0f}%. Your personalized learning path has been refreshed.", "success")
-    db.commit(); update_streak(session["user_id"])
+    db.commit(); update_streak(session["user_id"]); record_learning_action(session["user_id"])
     return jsonify({"ok": True, "score": score, "correct": correct_count, "total": len(questions), "skill_level": new_level, "attempt_id": attempt_id})
 
 
@@ -1436,7 +1476,11 @@ def admin_dashboard():
         FROM messages m JOIN users u ON u.id=m.sender_id
         WHERE m.recipient_id=? ORDER BY m.is_read ASC, m.created_at DESC LIMIT 20""", (session["user_id"],)).fetchall()
     unread_messages = db.execute("SELECT COUNT(*) AS n FROM messages WHERE recipient_id=? AND is_read=0", (session["user_id"],)).fetchone()["n"]
-    return render_template("admin_dashboard.html", stats=stats, courses=courses, messages=messages, unread_messages=unread_messages)
+    risks = engagement.evaluate_all(db)
+    risk_summary = {"high": sum(r["level"] == "high" for r in risks), "medium": sum(r["level"] == "medium" for r in risks),
+                    "top": risks[:3], "effectiveness": engagement.nudge_effectiveness(db)}
+    return render_template("admin_dashboard.html", stats=stats, courses=courses, messages=messages, unread_messages=unread_messages,
+                           risk_summary=risk_summary)
 
 
 def parse_course_form(form):
@@ -1564,7 +1608,8 @@ def admin_students():
     students=get_db().execute("""SELECT u.*,(SELECT COUNT(*) FROM enrollments e WHERE e.student_id=u.id) enrolled_count,
       (SELECT COALESCE(AVG(score),0) FROM assessment_attempts q WHERE q.student_id=u.id) avg_score,
       (SELECT COUNT(*) FROM assessment_attempts q WHERE q.student_id=u.id) attempts FROM users u WHERE role='student' ORDER BY u.id DESC""").fetchall()
-    return render_template("admin_students.html",students=students)
+    risks = {r["student"]["id"]: r for r in engagement.evaluate_all(get_db())}
+    return render_template("admin_students.html",students=students,risks=risks)
 
 
 @app.route("/admin/student/<int:student_id>")
@@ -1576,7 +1621,111 @@ def admin_student_detail(student_id):
     courses=db.execute("SELECT c.title,e.progress,e.completed,e.enrolled_at FROM enrollments e JOIN courses c ON c.id=e.course_id WHERE e.student_id=?",(student_id,)).fetchall()
     quizzes=db.execute("SELECT c.title,q.score,q.completion_seconds,q.taken_at FROM quiz_results q JOIN courses c ON c.id=q.course_id WHERE q.student_id=? ORDER BY q.taken_at DESC",(student_id,)).fetchall()
     topics=db.execute("SELECT c.title,t.topic,t.accuracy,t.strength_level FROM learner_topic_performance t JOIN courses c ON c.id=t.course_id WHERE t.student_id=? ORDER BY t.accuracy",(student_id,)).fetchall()
-    return render_template("admin_student_detail.html",student=student,courses=courses,quizzes=quizzes,topics=topics)
+    risk=engagement.compute_risk(db,student); engagement.save_snapshot(db,student_id,risk); db.commit()
+    nudges=db.execute("SELECT * FROM nudges WHERE student_id=? ORDER BY sent_at DESC LIMIT 10",(student_id,)).fetchall()
+    return render_template("admin_student_detail.html",student=student,courses=courses,quizzes=quizzes,topics=topics,
+                           risk=risk,risk_history=engagement.risk_history(db,student_id),nudges=nudges,
+                           suggested=engagement.compose_nudge(db,student,risk))
+
+
+# ---------------- ENGAGEMENT RISK & NUDGES ----------------
+
+def email_sender():
+    """Return an email function when SMTP is configured in .env, otherwise None (in-app only)."""
+    host = os.environ.get("SMTP_HOST")
+    if not host:
+        return None
+
+    def send(to, subject, body):
+        import smtplib
+        from email.message import EmailMessage
+        msg = EmailMessage()
+        msg["Subject"] = f"AdaptiveLearn: {subject}"
+        msg["From"] = os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER", "")
+        msg["To"] = to
+        msg.set_content(f"{body}\n\nOpen AdaptiveLearn to continue learning.")
+        try:
+            with smtplib.SMTP(host, int(os.environ.get("SMTP_PORT", "587")), timeout=10) as smtp:
+                if os.environ.get("SMTP_STARTTLS", "1") == "1":
+                    smtp.starttls()
+                if os.environ.get("SMTP_USER"):
+                    smtp.login(os.environ["SMTP_USER"], os.environ.get("SMTP_PASSWORD", ""))
+                smtp.send_message(msg)
+            return True
+        except (OSError, smtplib.SMTPException) as exc:
+            app.logger.warning("Nudge email to %s failed: %s", to, exc)
+            return False
+    return send
+
+
+def last_nudges_by_student(db):
+    rows = db.execute("""SELECT n.* FROM nudges n
+                         JOIN (SELECT student_id, MAX(id) id FROM nudges GROUP BY student_id) m ON m.id=n.id""").fetchall()
+    return {r["student_id"]: r for r in rows}
+
+
+@app.route("/admin/at-risk")
+@login_required
+@role_required("admin")
+def admin_at_risk():
+    db = get_db()
+    results = engagement.evaluate_all(db)
+    for r in results:  # keep today's snapshot current so the trend chart reflects what the admin sees
+        engagement.save_snapshot(db, r["student"]["id"], r)
+    db.commit()
+    level = request.args.get("level", "all")
+    shown = [r for r in results if level == "all" or r["level"] == level]
+    counts = {k: sum(r["level"] == k for r in results) for k in ("high", "medium", "low")}
+    return render_template("admin_at_risk.html", results=shown, counts=counts, level=level,
+                           last_nudges=last_nudges_by_student(db),
+                           effectiveness=engagement.nudge_effectiveness(db),
+                           history=engagement.risk_history(db),
+                           auto_level=AUTO_NUDGE_LEVEL, email_enabled=email_sender() is not None,
+                           thresholds=(engagement.MEDIUM_RISK, engagement.HIGH_RISK),
+                           cooldown=engagement.NUDGE_COOLDOWN_DAYS, return_hours=engagement.NUDGE_RETURN_HOURS)
+
+
+@app.route("/admin/at-risk/<int:student_id>/nudge", methods=["POST"])
+@login_required
+@role_required("admin")
+def admin_nudge_student(student_id):
+    db = get_db()
+    student = db.execute("SELECT * FROM users WHERE id=? AND role='student'", (student_id,)).fetchone()
+    if not student:
+        flash("Learner not found.", "danger"); return redirect(url_for("admin_at_risk"))
+    risk = engagement.compute_risk(db, student)
+    engagement.send_nudge(db, student, risk, sent_by=session["user_id"], email_sender=email_sender())
+    db.commit()
+    flash(f"Nudge sent to {student['name']}.", "success")
+    nxt = request.form.get("next", "")
+    # Only allow returning to our own admin pages (prevents open redirects).
+    return redirect(nxt if nxt.startswith("/admin") and "//" not in nxt else url_for("admin_at_risk"))
+
+
+@app.route("/admin/at-risk/nudge-high", methods=["POST"])
+@login_required
+@role_required("admin")
+def admin_nudge_high_risk():
+    """Nudge every high-risk learner who hasn't been nudged within the cooldown period."""
+    db = get_db(); sender = email_sender(); sent = skipped = 0
+    for r in engagement.evaluate_all(db):
+        if r["level"] != "high":
+            continue
+        if engagement.recently_nudged(db, r["student"]["id"]):
+            skipped += 1; continue
+        engagement.send_nudge(db, r["student"], r, sent_by=session["user_id"], email_sender=sender)
+        sent += 1
+    db.commit()
+    flash(f"Nudged {sent} high-risk learner(s)." + (f" Skipped {skipped} nudged in the last {engagement.NUDGE_COOLDOWN_DAYS} days." if skipped else ""), "success")
+    return redirect(url_for("admin_at_risk"))
+
+
+@app.cli.command("engagement-cycle")
+def engagement_cycle_command():
+    """Score all learners, save snapshots and auto-nudge. Schedule it daily (cron / Task Scheduler)."""
+    summary = engagement.run_cycle(get_db(), auto_nudge_level=AUTO_NUDGE_LEVEL, email_sender=email_sender())
+    print(f"Evaluated {summary['evaluated']} learners: {summary['high']} high, {summary['medium']} medium, "
+          f"{summary['low']} low risk. Nudged {summary['nudged']}.")
 
 
 @app.cli.command("init-db")

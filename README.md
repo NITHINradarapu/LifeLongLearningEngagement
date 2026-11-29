@@ -71,6 +71,35 @@ An intelligent, multi-layered adaptive learning platform designed to solve the *
 
 ---
 
+## 🚨 Engagement Risk Engine & Smart Nudges
+
+The platform detects learners who are drifting away and brings them back, and it measures whether that works.
+
+**Explainable risk score (0–100).** A transparent rule-based sum of five signals the platform already records. Every point comes with a reason shown to the instructor (`engagement.py`):
+
+| Signal | Max points | Evidence |
+|---|---|---|
+| Inactivity | 35 | Days since the last learning action |
+| Low weekly activity | 15 | Active days in the last 7 vs a target of 3 |
+| Quiz performance | 25 | Recent average below 60%, or a drop of 15+ points |
+| Checkpoint struggle | 10 | Checkpoints attempted but not passed (14 days) |
+| Stalled progress | 15 | Enrolled 7+ days ago but under 50%, or no course started |
+
+Levels: **high ≥ 60**, **medium ≥ 30**, otherwise low. New accounts are not penalised for a short history.
+
+**Personalised nudges.** The message targets the learner's biggest risk factor (for example *"It's been 6 days… Continue DevOps Fundamentals (40% done)"* or *"Your recent quiz average is 42%. Review the explanations on Docker…"*). Nudges are sent:
+- automatically for high-risk learners (`AUTO_NUDGE_LEVEL`), at most once every 3 days per learner;
+- manually by the admin, per learner or "Nudge all high-risk";
+- in-app, plus email when `SMTP_*` settings are configured.
+
+**Measured effectiveness.** A nudge counts as successful when the learner performs a real learning action (checkpoint, video watching, enrolment or quiz; signing in alone doesn't count) within **48 hours**. The at-risk page reports the return rate, average hours to return, and return rate per trigger. Daily risk snapshots (`risk_snapshots`) build a 14-day trend chart for each learner and for the platform.
+
+**Where to see it:** `/admin/at-risk` (overview, trend, learner table with reasons), the learner profile (`/admin/student/<id>`: score breakdown, history, nudge log), the Students list (risk column) and the Admin Overview card.
+
+**Scheduling:** the cycle (score everyone → save snapshots → auto-nudge) runs at most once an hour when an administrator uses the app, and can be scheduled daily with `flask --app app engagement-cycle` (cron / Windows Task Scheduler). It never runs on a learner's own request, which would inflate the return rate.
+
+---
+
 ## 📊 Empirical Study Results Summary (4-Week Evaluation)
 
 A formal 4-week study with three diverse learner tiers (Beginner, Intermediate, Advanced) and an academic mentor yielded the following empirical results:
@@ -127,7 +156,8 @@ For examination, panel reviews, or testing, the system provides pre-configured r
 | `/admin` | Admin | Instructor hub: curriculum management, messages, notifications |
 | `/admin/course/new`, `/admin/course/<id>/edit` | Admin | Course authoring and in-video checkpoint insertion |
 | `/admin/ai-assessment` | Admin | AI-assisted quiz generation using Google Gemini |
-| `/admin/students`, `/admin/student/<id>` | Admin | Learner roster and per-learner progress, quizzes and topics |
+| `/admin/students`, `/admin/student/<id>` | Admin | Learner roster with risk column; per-learner risk breakdown, history and nudge log |
+| `/admin/at-risk` | Admin | Explainable dropout-risk scores, trend chart, nudge effectiveness, manual and bulk nudges |
 
 ---
 
@@ -148,9 +178,11 @@ For examination, panel reviews, or testing, the system provides pre-configured r
 ```
 c:\LifelongLearningEngagement\
 ├── app.py                             # Core Flask application, DB schemas, AI services, and routes
+├── engagement.py                      # Engagement risk engine: scoring, snapshots, nudges, effectiveness
 ├── init_database.py                   # Database initialization script
 ├── test_suite.py                      # Unittest suite: auth, CSRF, routing (uses a temporary DB)
 ├── tests/test_app.py                  # Pytest suite: checkpoints, completion, goals, assessments, security
+├── tests/test_engagement.py           # Pytest suite: risk scoring, nudges, return tracking, admin routes
 ├── requirements.txt                   # Production Python dependencies
 ├── .env.example                       # Environment variables template
 ├── learninglearning.db                # SQLite database with relational foreign-key cascades
@@ -202,4 +234,5 @@ python -m pytest -q tests
 ```
 Both suites use temporary databases, so they never modify `learninglearning.db`. Gemini is replaced with a fake generator in `tests/`, so no API key is needed.
 - `test_suite.py` (7 tests): public pages, CSRF rejection, admin login, student registration, role isolation, schema integrity, course creation.
+- `tests/test_engagement.py` (13 tests): risk scoring and caps, explainable reasons, decline detection, new-account fairness, nudge targeting, cooldowns, return tracking and the 48 h window, email channel, admin pages, access control, open-redirect protection.
 - `tests/test_app.py` (14 tests): checkpoint retries and once-per-checkpoint XP, verified course completion, progress that never goes backwards, daily-minute tracking, private and rate-limited AI quizzes, enrollment checks, averaged skill level, CSRF on forms and `fetch()` calls, admin input validation, page rendering.

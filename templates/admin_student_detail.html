@@ -4,6 +4,36 @@
 {% block content %}
 <a href="{{url_for('admin_students')}}" class="muted small text-decoration-none"><i class="bi bi-arrow-left"></i> Back to students</a>
 <div class="dashboard-head mt-3"><div><div class="eyebrow">LEARNER PROFILE</div><h1>{{student['name']}}</h1><p class="muted">{{student['email']}} · Career: {{student['career_goal'] or 'Not specified'}}</p></div><span class="badge-soft">{{student['skill_level']|upper}} LEVEL</span></div>
+<div class="row g-4 mb-4">
+  <div class="col-xl-7"><div class="chart-card h-100">
+    <div class="d-flex justify-content-between align-items-start gap-3">
+      <div><div class="eyebrow">ENGAGEMENT RISK</div>
+        <div class="d-flex align-items-center gap-2 mt-2"><span class="risk-score" style="font-size:40px">{{risk['score']}}</span><span class="risk-pill risk-{{risk['level']}}">{{risk['level']}} risk</span></div>
+        <div class="risk-bar" style="width:220px"><span class="{{risk['level']}}" style="width:{{risk['score']}}%"></span></div>
+      </div>
+      <form method="post" action="{{url_for('admin_nudge_student', student_id=student['id'])}}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="next" value="{{url_for('admin_student_detail', student_id=student['id'])}}">
+        <button class="btn btn-gradient"><i class="bi bi-send-fill me-1"></i>Send nudge</button>
+      </form>
+    </div>
+    <h5 class="mt-4 mb-2" style="font-size:14px">Why this score</h5>
+    {% for r in risk['reasons'] %}<div class="mini-row border-bottom pb-2"><span><strong style="color:var(--ink)">{{r['label']}}</strong><br>{{r['detail']}}</span><strong class="text-danger">+{{r['points']}}</strong></div>
+    {% else %}<p class="small muted">No risk signals: this learner is on track.</p>{% endfor %}
+    <div class="nudge-preview mt-3"><div class="small fw-bold mb-1">Suggested nudge</div><strong>{{suggested[0]}}</strong> {{suggested[1]}}</div>
+  </div></div>
+  <div class="col-xl-5"><div class="chart-card h-100">
+    <h3>Risk history</h3>
+    {% if risk_history|length > 1 %}<div style="height:150px"><canvas id="riskHistory"></canvas></div>{% else %}<p class="small muted">History builds as daily snapshots are recorded.</p>{% endif %}
+    <h5 class="mt-3 mb-2" style="font-size:14px">Nudges</h5>
+    {% for n in nudges %}<div class="mini-notification"><i class="bi bi-heart-pulse"></i><div><strong>{{n['title']}}</strong><p>{{n['sent_at'][:16].replace('T',' ')}} · {{'auto' if n['sent_by'] is none else 'manual'}} · {{n['channel']}} · risk {{n['risk_score']}}</p><p class="{{'text-success' if n['returned_at'] else ''}}">{% if n['returned_at'] %}Returned {{n['returned_at'][:16].replace('T',' ')}}{% else %}No return yet{% endif %}</p></div></div>
+    {% else %}<p class="small muted">No nudges sent yet.</p>{% endfor %}
+  </div></div>
+</div>
 <div class="row g-4"><div class="col-xl-7"><div class="chart-card"><h3>Course progress</h3><div class="admin-table mt-3"><table class="table"><thead><tr><th>Course</th><th>Progress</th><th>Completion</th></tr></thead><tbody>{% for c in courses %}<tr><td>{{c['title']}}</td><td style="min-width:170px"><div class="progress"><div class="progress-bar" style="width:{{c['progress']}}%"></div></div><small class="muted">{{'%.0f'|format(c['progress'])}}%</small></td><td>{% if c['completed'] %}<span class="text-success">Completed</span>{% else %}<span class="muted">In progress</span>{% endif %}</td></tr>{% else %}<tr><td colspan="3" class="empty-state">No enrollments.</td></tr>{% endfor %}</tbody></table></div></div></div>
 <div class="col-xl-5"><div class="chart-card"><h3>Quiz history</h3>{% for q in quizzes %}<div class="d-flex justify-content-between align-items-center border-bottom py-3"><div><strong>{{q['title']}}</strong><div class="small muted">{{q['taken_at'][:10]}}</div></div><div class="text-end"><strong class="text-primary">{{'%.1f'|format(q['score'])}}%</strong><div class="small muted">{{'%.0f'|format(q['completion_seconds'])}} sec</div></div></div>{% else %}<div class="empty-state">No quiz results.</div>{% endfor %}</div></div></div>
 {% endblock %}
+{% block scripts %}{% if risk_history|length > 1 %}<script>
+const rh={{risk_history|tojson}};
+new Chart(document.getElementById('riskHistory'),{type:'line',data:{labels:rh.map(h=>h.snapshot_date.slice(5)),datasets:[{data:rh.map(h=>h.score),borderColor:'#ef476f',backgroundColor:'#ef476f18',fill:true,tension:.35,pointRadius:3}]},options:{responsive:true,maintainAspectRatio:false,scales:{y:{min:0,max:100},x:{grid:{display:false}}},plugins:{legend:{display:false}}}});
+</script>{% endif %}{% endblock %}

@@ -40,6 +40,7 @@
   <a class="side-link" href="{{url_for('admin_course_new')}}"><i class="bi bi-plus-circle-fill"></i> Create Course</a>
   <a class="side-link" href="{{url_for('admin_dashboard')}}"><i class="bi bi-collection-play-fill"></i> Course Management</a>
   <a class="side-link {{'active' if request.endpoint=='admin_students'}}" href="{{url_for('admin_students')}}"><i class="bi bi-people-fill"></i> Students</a>
+  <a class="side-link {{'active' if request.endpoint=='admin_at_risk'}}" href="{{url_for('admin_at_risk')}}"><i class="bi bi-activity"></i> At-Risk Learners</a>
   <a class="side-link" href="{{url_for('admin_dashboard')}}#ai-assessments"><i class="bi bi-stars"></i> AI Assessments</a>
   {% endif %}
   <div class="nav-spacer"></div>
@@ -66,7 +67,7 @@
         <div class="notification-list">
         {% for n in notifications %}
           <div class="notification-item {% if not n['is_read'] %}unread{% endif %}" data-id="{{n['id']}}">
-            <div class="notification-icon"><i class="bi bi-{{'stars' if n['notification_type']=='course' else 'check-circle' if n['notification_type']=='success' else 'megaphone' if n['notification_type']=='announcement' else 'bell'}}"></i></div>
+            <div class="notification-icon"><i class="bi bi-{{'stars' if n['notification_type']=='course' else 'check-circle' if n['notification_type']=='success' else 'megaphone' if n['notification_type']=='announcement' else 'heart-pulse' if n['notification_type']=='nudge' else 'bell'}}"></i></div>
             <div class="notification-copy">
               <strong>{{n['title']}}</strong><p>{{n['message']}}</p><small>{{n['created_at'][:16].replace('T',' ')}}</small>
             </div>

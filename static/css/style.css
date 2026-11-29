@@ -443,3 +443,21 @@ html{scroll-behavior:smooth}
 .assessment-footer-info strong{display:block;font-size:16px;color:var(--ui-ink)}
 .assessment-footer-info p{margin:4px 0 0;font-size:13px;color:var(--ui-muted)}
 
+
+/* ---------- Engagement risk & nudges ---------- */
+.risk-pill{display:inline-flex;align-items:center;gap:5px;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;padding:5px 9px;border-radius:20px}
+.risk-high{background:#ef476f14;color:#d6335c}.risk-medium{background:#f59e0b18;color:#b86e00}.risk-low{background:#18b77b14;color:#11895b}
+.risk-score{font:700 22px "Space Grotesk";line-height:1}
+.risk-bar{height:6px;background:#eef1f7;border-radius:20px;overflow:hidden;margin-top:6px;min-width:90px}
+.risk-bar span{display:block;height:100%;border-radius:20px}
+.risk-bar .high{background:linear-gradient(90deg,#f97316,#ef476f)}.risk-bar .medium{background:linear-gradient(90deg,#fbbf24,#f59e0b)}.risk-bar .low{background:linear-gradient(90deg,#34d399,#18b77b)}
+.reason-chips{display:flex;flex-wrap:wrap;gap:5px}
+.reason-chip{font-size:10px;background:#f5f6fa;border:1px solid var(--line);color:#4b5565;border-radius:20px;padding:4px 8px}
+.reason-chip b{color:#d6335c;font-weight:800;margin-left:3px}
+.nudge-status{font-size:10px;font-weight:700}
+.nudge-preview{font-size:11px;background:#f7f6ff;border:1px dashed #d9d5ff;border-radius:12px;padding:10px 12px;color:#4b4a7a}
+.risk-filter .btn{border-radius:20px;font-size:12px;font-weight:700}
+.method-list{font-size:12px;color:var(--muted);margin:0;padding-left:18px}.method-list li{margin:3px 0}
+/* Wide tables scroll inside their card instead of stretching the whole page on small screens. */
+.main-area{min-width:0}
+.admin-table{overflow-x:auto}
