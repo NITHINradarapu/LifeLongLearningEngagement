@@ -524,3 +524,57 @@ def test_ai_tutor_enrollment_isolation_persistence_and_limits(ctx, monkeypatch):
     with appmod.app.app_context():
         ctx_obj = ai_engine.build_tutor_context(appmod.get_db(), 2, cid)
         assert "Mean is the arithmetic average" in ctx_obj["course"]["lesson_notes"]
+
+
+def test_adaptive_engine_whole_word_matching_and_difficulty_resolution(ctx):
+    import adaptive_engine
+
+    # Whole-word check prevents 'go' matching 'good' or 'ai' matching 'email'
+    assert adaptive_engine.contains_whole_term("Learn Go concurrency", "go") is True
+    assert adaptive_engine.contains_whole_term("A good intro to email", "go") is False
+    assert adaptive_engine.contains_whole_term("A good intro to email", "ai") is False
+
+    cid1, _ = make_course(ctx)
+    con = ctx.db()
+    cid2 = con.execute(
+        """INSERT INTO courses(title,description,category,level,career_target,video_url,published,created_at)
+           VALUES('Python Functions Mastery','Deep dive into Python functions and testing','Programming','beginner','Software Developer','',1,'2026-01-01')"""
+    ).lastrowid
+    con.commit()
+
+    register_student(ctx.client, "adaptive_s@test.local", career="Software Developer")
+    sid = ctx.db().execute("SELECT id FROM users WHERE email='adaptive_s@test.local'").fetchone()["id"]
+    ctx.client.post(f"/student/enroll/{cid1}")
+
+    with appmod.app.app_context():
+        aid = appmod.save_assessment(cid1, fake_quiz(5, "A"))
+    # Submit all wrong answers on Topic1/Topic2 to generate weak topics
+    ctx.client.post(f"/api/assessment/{aid}/submit", json={"answers": {}})
+    # Also simulate a weak topic specifically matching 'Python Functions'
+    con = ctx.db()
+    con.execute(
+        """INSERT INTO learner_topic_performance(student_id,course_id,topic,attempts,correct_answers,accuracy,strength_level,last_updated)
+           VALUES(?,?, 'Python Functions', 4, 1, 25.0, 'needs_focus', '2026-06-01')""",
+        (sid, cid1),
+    )
+    con.commit()
+
+    with appmod.app.app_context():
+        db = appmod.get_db()
+        perf = adaptive_engine.analyze_learner_performance(db, sid)
+        assert len(perf["weak_topics"]) >= 1
+        assert len(perf["repeated_mistakes"]) >= 1
+        assert any(a["type"] == "revise_topic" for a in perf["recommended_actions"])
+
+        # Adaptive difficulty resolves to beginner given 0% attempt
+        diff, rationale = adaptive_engine.resolve_adaptive_difficulty(db, sid, cid1, "adaptive")
+        assert diff == "beginner"
+        assert "0%" in rationale
+
+        # Explicit difficulty override is respected
+        diff_exp, _ = adaptive_engine.resolve_adaptive_difficulty(db, sid, cid1, "advanced")
+        assert diff_exp == "advanced"
+
+        recs = adaptive_engine.build_recommendations(db, sid, limit=5)
+        assert recs and recs[0]["id"] == cid2
+        assert "Python Functions" in recs[0]["recommendation_reason"] or "Software Developer" in recs[0]["recommendation_reason"]

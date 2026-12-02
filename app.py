@@ -21,6 +21,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 import engagement
 import ai_engine
+import adaptive_engine
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.path.join(BASE_DIR, "learninglearning.db")
@@ -600,6 +601,7 @@ def generate_ai_quiz(student_id, course_id, count=10, difficulty="adaptive", adm
     strong_topics = [f"{t['topic']} ({t['accuracy']:.0f}% accuracy)" for t in topics if t["accuracy"] >= 70][:6]
     history_text = "; ".join(f"{h['score']:.0f}%" for h in history) or "No previous assessments"
     focus_topic = str(topic or "").strip()
+    resolved_difficulty, difficulty_rationale = adaptive_engine.resolve_adaptive_difficulty(db, student_id, course_id, difficulty)
 
     prompt = f"""
 You are the assessment engine for an adaptive lifelong learning platform.
@@ -615,7 +617,7 @@ Learner career goal: {student['career_goal'] or 'Not specified'}
 Previous scores: {history_text}
 Weak topics to remediate: {', '.join(weak_topics) or 'Not established'}
 Strong topics to extend: {', '.join(strong_topics) or 'Not established'}
-Requested difficulty: {difficulty}
+Requested difficulty: {difficulty} (resolved target: {resolved_difficulty} — {difficulty_rationale})
 
 Rules:
 - Cover the course description and career target{f', prioritizing the focus topic: {focus_topic}' if focus_topic else ''}.
@@ -977,91 +979,8 @@ def sync_daily_goal(student_id):
 
 
 def build_personalized_recommendations(student_id, limit=6):
-    """
-    Recommendation engine:
-    - excludes enrolled courses
-    - prioritizes learner level
-    - matches career goal/category
-    - prioritizes weak topics/categories
-    - gives a small freshness bonus
-    """
-    db = get_db()
-    student = db.execute("SELECT * FROM users WHERE id=?", (student_id,)).fetchone()
-    if not student:
-        return []
-
-    enrolled = {r["course_id"] for r in db.execute(
-        "SELECT course_id FROM enrollments WHERE student_id=?", (student_id,)
-    ).fetchall()}
-
-    weak = db.execute(
-        """SELECT topic, accuracy FROM learner_topic_performance
-           WHERE student_id=? ORDER BY accuracy ASC LIMIT 5""",
-        (student_id,)
-    ).fetchall()
-    weak_terms = [(r["topic"] or "").lower() for r in weak if r["accuracy"] < 70]
-    career = (student["career_goal"] or "").lower()
-    level = (student["skill_level"] or "beginner").lower()
-
-    courses = db.execute(
-        "SELECT * FROM courses WHERE published=1 ORDER BY id DESC"
-    ).fetchall()
-
-    ranked = []
-    for c in courses:
-        if c["id"] in enrolled:
-            continue
-        score = 0
-        reasons = []
-
-        clevel = (c["level"] or "").lower()
-        text = " ".join([
-            c["title"] or "", c["description"] or "", c["category"] or "",
-            c["career_target"] or ""
-        ]).lower()
-
-        if clevel == level:
-            score += 45
-            reasons.append("matches your current level")
-        elif (level == "beginner" and clevel == "intermediate") or (level == "intermediate" and clevel == "advanced"):
-            score += 22
-            reasons.append("supports your next skill level")
-
-        if career and any(term.strip() and term.strip() in text for term in re.split(r"[,;/ ]+", career)):
-            score += 35
-            reasons.append("aligned with your career goal")
-
-        weak_hits = [t for t in weak_terms if t and t in text]
-        if weak_hits:
-            score += 35
-            reasons.append("strengthens a topic that needs focus")
-
-        if c["category"] and any(k in text for k in ["project", "practice", "hands-on"]):
-            score += 4
-        score += min(int(c["id"]), 20) * 0.1
-
-        reason = "; ".join(reasons[:2]) or "a useful next step in your learning journey"
-        ranked.append((score, c, reason))
-
-    ranked.sort(key=lambda x: x[0], reverse=True)
-    selected = ranked[:limit]
-
-    # Persist the current path without deleting learner history.
-    now = datetime.now().isoformat()
-    for priority, (_, c, reason) in enumerate(selected, 1):
-        db.execute(
-            """INSERT INTO learning_path_items(student_id,course_id,reason,priority,status,created_at)
-               VALUES(?,?,?,?,?,?)
-               ON CONFLICT(student_id,course_id) DO UPDATE SET
-               reason=excluded.reason, priority=excluded.priority, status='recommended',
-               created_at=excluded.created_at""",
-            (student_id, c["id"], reason, priority, "recommended", now)
-        )
-    db.commit()
-    return [
-        dict(c, recommendation_reason=reason, recommendation_priority=i, already_enrolled=False)
-        for i, (_, c, reason) in enumerate(selected, 1)
-    ]
+    """Explainable multi-factor recommendation engine delegated to adaptive_engine."""
+    return adaptive_engine.build_recommendations(get_db(), student_id, limit)
 
 
 def award_points(student_id, points, event_type, description):
@@ -1172,9 +1091,11 @@ def student_learning_path():
     student_id = session["user_id"]
     goal = sync_daily_goal(student_id)
     recommendations = build_personalized_recommendations(student_id, 12)
+    adaptive_summary = adaptive_engine.analyze_learner_performance(get_db(), student_id)
     return render_template(
         "learning_path.html",
         user=current_user(), goal=goal, recommendations=recommendations,
+        adaptive_summary=adaptive_summary,
         gamification=get_gamification_summary(student_id)
     )
 
@@ -1188,6 +1109,7 @@ def student_dashboard():
     enrollments = db.execute("""SELECT e.*,c.title,c.category,c.level,c.description,c.video_url
         FROM enrollments e JOIN courses c ON c.id=e.course_id WHERE e.student_id=? ORDER BY e.enrolled_at DESC""", (user["id"],)).fetchall()
     recommendations = build_personalized_recommendations(user["id"], 6)
+    adaptive_summary = adaptive_engine.analyze_learner_performance(db, user["id"])
     goal = sync_daily_goal(user["id"])
     gamification = get_gamification_summary(user["id"])
     weak_topics = db.execute(
@@ -1205,7 +1127,8 @@ def student_dashboard():
     achievements = get_student_achievements(user["id"], user)
     unlocked_achievements = sum(1 for a in achievements if a["unlocked"])
     return render_template("student_dashboard.html", user=user, enrollments=enrollments,
-                           recommendations=recommendations, stats=stats, goal=goal,
+                           recommendations=recommendations, adaptive_summary=adaptive_summary,
+                           stats=stats, goal=goal,
                            gamification=gamification, weak_topics=weak_topics,
                            achievements=achievements, unlocked_achievements=unlocked_achievements)
 

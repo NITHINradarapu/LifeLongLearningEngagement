@@ -91,6 +91,27 @@
 </div>
 {% endif %}
 
+{% if adaptive_summary and adaptive_summary['recommended_actions'] %}
+<div class="row g-3 mt-2">
+  {% for act in adaptive_summary['recommended_actions'][:2] %}
+  <div class="col-md-6">
+    <div class="chart-card p-3 d-flex justify-content-between align-items-center gap-3">
+      <div>
+        <div class="eyebrow" style="font-size:10px">{{act['type'].replace('_',' ')}}</div>
+        <strong class="d-block">{{act['title']}}</strong>
+        <small class="muted">{{act['description']}}</small>
+      </div>
+      {% if act['course_id'] %}
+      <a href="{{url_for(act['endpoint'], course_id=act['course_id'])}}" class="btn btn-sm btn-outline-primary flex-shrink-0">{{act['action_label']}}</a>
+      {% else %}
+      <a href="{{url_for(act['endpoint'])}}" class="btn btn-sm btn-outline-primary flex-shrink-0">{{act['action_label']}}</a>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
 <div id="achievements" class="section-title achievement-heading">
 <div><h3>Achievements</h3><p class="muted small mb-0">Build habits, complete checkpoints, track progress, and grow your skill level.</p></div>
 <span class="achievement-count"><i class="bi bi-trophy-fill me-1"></i>{{unlocked_achievements}}/4 unlocked</span>
