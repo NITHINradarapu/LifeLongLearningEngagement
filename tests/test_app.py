@@ -22,19 +22,24 @@ ADMIN = (os.environ["ADMIN_EMAIL"], os.environ["ADMIN_PASSWORD"])
 @pytest.fixture
 def ctx(tmp_path, monkeypatch):
     db_path = str(tmp_path / "test.db")
-    appmod.app.config.update(DATABASE=db_path, TESTING=True, CSRF_ENABLED=False)
+    appmod.app.config.update(DATABASE=db_path, TESTING=True, CSRF_ENABLED=False, RATELIMIT_ENABLED=False)
     monkeypatch.setattr(appmod, "_db_ready_for", None)
     client = appmod.app.test_client()
     with appmod.app.app_context():
         appmod.ensure_database()
 
+    opened_conns = []
+
     def db():
         con = sqlite3.connect(db_path)
         con.row_factory = sqlite3.Row
+        opened_conns.append(con)
         return con
 
     yield SimpleNamespace(client=client, db=db)
-    appmod.app.config["CSRF_ENABLED"] = True
+    for con in opened_conns:
+        con.close()
+    appmod.app.config.update(CSRF_ENABLED=True, RATELIMIT_ENABLED=True)
 
 
 def login(client, email, password):
@@ -155,7 +160,7 @@ def test_student_quiz_is_private_and_rate_limited(ctx, monkeypatch):
     assert ctx.client.post(f"/api/student/course/{cid}/generate-assessment", json={}).status_code == 429
 
     # Another enrolled learner can't see or submit the first learner's private quiz.
-    ctx.client.get("/logout")
+    ctx.client.post("/logout")
     register_student(ctx.client, "b@test.local")
     ctx.client.post(f"/student/enroll/{cid}")
     assert b"Quiz" not in ctx.client.get(f"/student/assessments/{cid}").data
@@ -227,7 +232,7 @@ def test_main_pages_render(ctx):
     for url in ["/student/dashboard", "/student/learning-path", "/analytics", "/courses",
                 f"/student/course/{cid}", f"/student/assessments/{cid}", "/contact-admin"]:
         assert ctx.client.get(url).status_code == 200, url
-    ctx.client.get("/logout")
+    ctx.client.post("/logout")
     login(ctx.client, *ADMIN)
     for url in ["/admin", "/admin/students", f"/admin/course/{cid}/edit", "/admin/ai-assessment"]:
         assert ctx.client.get(url).status_code == 200, url
@@ -303,8 +308,11 @@ def test_react_islands_serve_valid_payloads_and_bundle(ctx):
     import json
 
     bundle = ctx.client.get("/static/react/islands.js")
-    assert bundle.status_code == 200
-    assert len(bundle.data) > 1000
+    try:
+        assert bundle.status_code == 200
+        assert len(bundle.data) > 1000
+    finally:
+        bundle.close()
 
     cid, _ = make_course(ctx)
     with appmod.app.app_context():
@@ -329,7 +337,7 @@ def test_react_islands_serve_valid_payloads_and_bundle(ctx):
         parsed = json.loads(m.group(1))
         assert isinstance(parsed, dict)
 
-    ctx.client.get("/logout")
+    ctx.client.post("/logout")
     login(ctx.client, *ADMIN)
 
     admin_pages = [
@@ -343,3 +351,97 @@ def test_react_islands_serve_valid_payloads_and_bundle(ctx):
         assert m, f"Missing JSON payload {payload_id} on {url}"
         parsed = json.loads(m.group(1))
         assert isinstance(parsed, dict)
+
+
+def test_create_broadcast_notification_works(ctx):
+    register_student(ctx.client, "broadcast_s1@test.local")
+    ctx.client.post("/logout")
+    register_student(ctx.client, "broadcast_s2@test.local")
+    admin_id = ctx.db().execute("SELECT id FROM users WHERE role='admin' LIMIT 1").fetchone()["id"]
+    with appmod.app.app_context():
+        sent_count = appmod.create_broadcast_notification(admin_id, "System Notice", "Maintenance tonight.")
+        assert sent_count == 2
+    n = ctx.db().execute("SELECT COUNT(*) c FROM notifications WHERE title='System Notice'").fetchone()["c"]
+    assert n == 2
+
+
+def test_admin_ai_assessment_passes_topic_and_validates_difficulty(ctx, monkeypatch):
+    captured = {}
+
+    def spy_gen(student_id, course_id, count=10, difficulty="adaptive", admin_id=None, topic=""):
+        captured["topic"] = topic
+        captured["difficulty"] = difficulty
+        captured["count"] = count
+        return fake_quiz(5, "A")
+
+    monkeypatch.setattr(appmod, "generate_ai_quiz", spy_gen)
+    cid, _ = make_course(ctx)
+    login(ctx.client, *ADMIN)
+    resp = ctx.client.post("/admin/ai-assessment", data={
+        "course_id": cid,
+        "topic": "SQL Joins",
+        "difficulty": "invalid_level",
+        "question_count": 25,
+    })
+    assert resp.status_code == 200
+    assert captured["topic"] == "SQL Joins"
+    assert captured["difficulty"] == "adaptive"
+    assert captured["count"] == 25
+
+
+def test_global_search_api_respects_role_and_queries(ctx):
+    cid, _ = make_course(ctx)
+    register_student(ctx.client, "searcher@test.local")
+    res = ctx.client.get("/api/search?q=Data")
+    assert res.status_code == 200
+    items = res.json["results"]
+    assert any(item["title"] == "Data 101" for item in items)
+
+    ctx.client.post("/logout")
+    login(ctx.client, *ADMIN)
+    admin_res = ctx.client.get("/api/search?q=searcher")
+    assert admin_res.status_code == 200
+    assert any(item["type"] == "Learner" and "searcher@test.local" in item["subtitle"] for item in admin_res.json["results"])
+
+
+def test_logout_requires_post_and_csrf(ctx):
+    register_student(ctx.client, "logout_tester@test.local")
+    assert ctx.client.get("/logout").status_code == 405
+    appmod.app.config["CSRF_ENABLED"] = True
+    assert ctx.client.post("/logout").status_code == 403
+    page = ctx.client.get("/student/dashboard").data.decode("utf-8")
+    token = re.search(r'name="csrf-token" content="([^"]+)"', page).group(1)
+    assert ctx.client.post("/logout", data={"_csrf_token": token}).status_code == 302
+
+
+def test_auth_rate_limiting_blocks_excessive_login_attempts(ctx):
+    appmod._RATE_BUCKETS.clear()
+    appmod.app.config["RATELIMIT_ENABLED"] = True
+    for _ in range(10):
+        r = ctx.client.post("/login", data={"email": "victim@test.local", "password": "wrong"})
+        assert r.status_code == 200
+    blocked = ctx.client.post("/login", data={"email": "victim@test.local", "password": "wrong"})
+    assert blocked.status_code == 429
+
+
+def test_server_tracks_assessment_started_at_and_learn_last_watched(ctx):
+    import json
+    cid, _ = make_course(ctx)
+    with appmod.app.app_context():
+        appmod.ensure_database()
+        aid = appmod.save_assessment(cid, fake_quiz(5, "A"))
+    register_student(ctx.client, "timer_learner@test.local")
+    ctx.client.post(f"/student/enroll/{cid}")
+
+    # Progress records last_watched and appears in learn-payload
+    ctx.client.post(f"/api/progress/{cid}", json={"progress": 42, "watched_seconds": 125.5, "played_seconds": 10})
+    learn_html = ctx.client.get(f"/student/course/{cid}").data.decode("utf-8")
+    payload_match = re.search(r'<script id="learn-payload" type="application/json">(.*?)</script>', learn_html, re.S)
+    assert json.loads(payload_match.group(1))["course"]["last_watched"] == 125.5
+
+    # Opening take_assessment starts server-side timer recorded on submit
+    assert ctx.client.get(f"/student/assessment/{aid}").status_code == 200
+    sub = ctx.client.post(f"/api/assessment/{aid}/submit", json={"answers": {}})
+    assert sub.json["ok"] is True
+    att = ctx.db().execute("SELECT started_at FROM assessment_attempts WHERE id=?", (sub.json["attempt_id"],)).fetchone()
+    assert att["started_at"] is not None

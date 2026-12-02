@@ -35,7 +35,24 @@ class LifelongLearningEngagementTestCase(unittest.TestCase):
         match = re.search(r'value=["\']([^"\']+)["\']\s+name=["\']_csrf_token["\']', html)
         if match:
             return match.group(1)
+        match = re.search(r'name=["\']csrf-token["\']\s+content=["\']([^"\']+)["\']', html)
+        if match:
+            return match.group(1)
         return ""
+
+    def post_with_csrf(self, url, form_url=None, data=None, follow_redirects=False):
+        page = self.client.get(form_url or url)
+        token = self.get_csrf_token(page.data.decode("utf-8"))
+        payload = dict(data or {})
+        payload["_csrf_token"] = token
+        return self.client.post(url, data=payload, follow_redirects=follow_redirects)
+
+    def logout_with_csrf(self, follow_redirects=False):
+        page = self.client.get("/")
+        if page.status_code == 302:
+            page = self.client.get(page.headers["Location"])
+        token = self.get_csrf_token(page.data.decode("utf-8"))
+        return self.client.post("/logout", data={"_csrf_token": token}, follow_redirects=follow_redirects)
 
     def test_01_public_pages_accessible(self):
         """Verify public pages render with HTTP 200."""
@@ -48,7 +65,7 @@ class LifelongLearningEngagementTestCase(unittest.TestCase):
     def test_02_csrf_protection_rejects_missing_token_on_protected_endpoints(self):
         """Verify mutating POST requests without CSRF token are blocked with 403 Forbidden."""
         # 1. Login as admin first
-        self.client.post("/login", data={
+        self.post_with_csrf("/login", data={
             "email": "admin@adaptivelearn.local",
             "password": "ChangeMe@123!"
         })
@@ -61,12 +78,12 @@ class LifelongLearningEngagementTestCase(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 403, "POST without CSRF token must return 403 Forbidden")
 
-        self.client.get("/logout")
+        self.logout_with_csrf()
 
     def test_03_admin_login_and_dashboard_access(self):
         """Verify admin can log in and access admin areas."""
         # Step 1: POST login with valid credentials
-        login_post = self.client.post("/login", data={
+        login_post = self.post_with_csrf("/login", data={
             "email": "admin@adaptivelearn.local",
             "password": "ChangeMe@123!"
         }, follow_redirects=True)
@@ -81,8 +98,8 @@ class LifelongLearningEngagementTestCase(unittest.TestCase):
         students_resp = self.client.get("/admin/students")
         self.assertEqual(students_resp.status_code, 200)
 
-        # Step 4: Logout
-        logout_resp = self.client.get("/logout", follow_redirects=True)
+        # Step 4: Logout via POST with CSRF
+        logout_resp = self.logout_with_csrf(follow_redirects=True)
         self.assertEqual(logout_resp.status_code, 200)
 
     def test_04_student_registration_and_catalog_flow(self):
@@ -90,7 +107,7 @@ class LifelongLearningEngagementTestCase(unittest.TestCase):
         # Step 1: Register new student
         unique_id = os.urandom(4).hex()
         student_email = f"student_{unique_id}@example.com"
-        reg_post = self.client.post("/register", data={
+        reg_post = self.post_with_csrf("/register", data={
             "name": f"Tester {unique_id}",
             "email": student_email,
             "password": "StrongPassword123!",
@@ -100,7 +117,7 @@ class LifelongLearningEngagementTestCase(unittest.TestCase):
         self.assertEqual(reg_post.status_code, 200)
 
         # Step 2: Login as the new student
-        login_post = self.client.post("/login", data={
+        login_post = self.post_with_csrf("/login", data={
             "email": student_email,
             "password": "StrongPassword123!"
         }, follow_redirects=True)
@@ -119,7 +136,7 @@ class LifelongLearningEngagementTestCase(unittest.TestCase):
         self.assertIn(admin_resp.status_code, [302, 403])
 
         # Step 6: Logout
-        self.client.get("/logout")
+        self.logout_with_csrf()
 
     def test_05_unauthorized_access_redirects_to_login(self):
         """Protected routes should redirect anonymous visitors to login."""
@@ -147,7 +164,7 @@ class LifelongLearningEngagementTestCase(unittest.TestCase):
     def test_07_course_creation_with_valid_csrf(self):
         """Verify admin can create a new course when providing a valid CSRF token."""
         # 1. Login as admin
-        self.client.post("/login", data={
+        self.post_with_csrf("/login", data={
             "email": "admin@adaptivelearn.local",
             "password": "ChangeMe@123!"
         })
@@ -178,7 +195,7 @@ class LifelongLearningEngagementTestCase(unittest.TestCase):
             self.assertIsNotNone(course)
             self.assertEqual(course["category"], "Programming")
 
-        self.client.get("/logout")
+        self.logout_with_csrf()
 
 if __name__ == "__main__":
     unittest.main()
