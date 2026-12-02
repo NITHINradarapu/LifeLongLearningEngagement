@@ -50,7 +50,8 @@
     "dashboard": {{ url_for('student_dashboard')|tojson }},
     "assessments": {{ url_for('student_assessments', course_id=course['id'])|tojson }},
     "checkpoint": {{ url_for('checkpoint')|tojson }},
-    "progress": {{ url_for('update_progress', course_id=course['id'])|tojson }}
+    "progress": {{ url_for('update_progress', course_id=course['id'])|tojson }},
+    "tutor": {{ url_for('student_course_tutor', course_id=course['id'])|tojson }}
   }
 }
 </script>

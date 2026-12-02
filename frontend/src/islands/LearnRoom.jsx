@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiPost, cleanOptionText } from '../utils/api';
+import AiTutorDrawer from '../components/AiTutorDrawer';
 
 /**
  * Interactive video learning room with checkpoint gatekeeping and
@@ -17,6 +18,7 @@ export default function LearnRoom({ payload }) {
   const [progress, setProgress] = useState(Number(course.progress || 0));
   const [completed, setCompleted] = useState(Boolean(course.completed));
   const [activeCheckpoint, setActiveCheckpoint] = useState(null);
+  const [tutorOpen, setTutorOpen] = useState(false);
   const [selectedOption, setSelectedOption] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState({
@@ -203,9 +205,21 @@ export default function LearnRoom({ payload }) {
             <h4 className="mb-1">Test what you actually learned</h4>
             <p className="muted mb-0">Generate or take adaptive Gemini assessments for this course.</p>
           </div>
-          <a className="btn btn-gradient" href={urls.assessments}>
-            <i className="bi bi-stars me-1"></i> Open AI assessments
-          </a>
+          <div className="d-flex gap-2 flex-wrap">
+            {urls.tutor && (
+              <button
+                type="button"
+                className="btn btn-outline-primary"
+                id="openAiTutorBtn"
+                onClick={() => setTutorOpen(true)}
+              >
+                <i className="bi bi-chat-dots-fill me-1"></i> Ask AI Tutor
+              </button>
+            )}
+            <a className="btn btn-gradient" href={urls.assessments}>
+              <i className="bi bi-stars me-1"></i> Open AI assessments
+            </a>
+          </div>
         </div>
       </div>
 
@@ -347,6 +361,13 @@ export default function LearnRoom({ payload }) {
           </div>
         </div>
       )}
+
+      <AiTutorDrawer
+        open={tutorOpen}
+        onClose={() => setTutorOpen(false)}
+        tutorUrl={urls.tutor}
+        courseTitle={course.title}
+      />
     </>
   );
 }
