@@ -1,79 +1,59 @@
-
 {% extends "base.html" %}
 {% block title %}{{course['title']}} — Learning Room{% endblock %}
 {% block content %}
-<div class="chart-card mb-4"><div class="d-flex justify-content-between align-items-center"><div><div class="eyebrow">AI ASSESSMENT</div><h4 class="mb-1">Test what you actually learned</h4><p class="muted mb-0">Generate or take adaptive Gemini assessments for this course.</p></div><a class="btn btn-gradient" href="{{url_for('student_assessments',course_id=course['id'])}}"><i class="bi bi-stars me-1"></i> Open AI assessments</a></div></div>
-<div class="learn-shell">
-<a href="{{url_for('student_dashboard')}}" class="muted small text-decoration-none"><i class="bi bi-arrow-left"></i> Back to dashboard</a>
-<div class="dashboard-head mt-3"><div><div class="eyebrow">{{course['category']}} • {{course['level']|upper}}</div><h1>{{course['title']}}</h1><p class="muted">{{course['description']}}</p></div><div class="badge-soft"><i class="bi bi-shield-check"></i> Verified learning</div></div>
-<div class="video-frame"><video id="learningVideo" controls preload="metadata" data-course-id="{{course['id']}}">{% if course['video_url'] %}<source src="{{course['video_url']}}" type="video/mp4">{% endif %}Your browser does not support HTML5 video.</video></div>
-<div class="chart-card mt-3"><div class="d-flex justify-content-between small"><span class="muted">Course progress</span><strong id="progressText">{{'%.0f'|format(course['progress'])}}%</strong></div><div class="progress mt-2"><div id="progressBar" class="progress-bar" style="width:{{course['progress']}}%"></div></div></div>
-{% if checkpoints %}<div class="section-title"><h3>Interactive checkpoints</h3><span class="muted small">{{checkpoints|length}} knowledge checks</span></div><div class="row g-2">{% for cp in checkpoints %}<div class="col-md-6"><div class="chart-card"><div class="d-flex gap-3"><div class="stat-icon"><i class="bi bi-patch-question-fill"></i></div><div><strong>Checkpoint {{loop.index}}</strong><div class="small muted mt-1">Pauses at {{'%.0f'|format(cp['timestamp_seconds'])}} seconds</div></div></div></div></div>{% endfor %}</div>{% endif %}
+<div id="react-learn-root" data-course-id="{{course['id']}}">
+  <div class="learn-shell">
+    <a href="{{url_for('student_dashboard')}}" class="muted small text-decoration-none"><i class="bi bi-arrow-left"></i> Back to dashboard</a>
+    <div class="dashboard-head mt-3">
+      <div>
+        <div class="eyebrow">{{course['category']}} • {{course['level']|upper}}</div>
+        <h1>{{course['title']}}</h1>
+        <p class="muted">{{course['description']}}</p>
+      </div>
+      <div class="badge-soft"><i class="bi bi-shield-check"></i> Verified learning</div>
+    </div>
+    <div class="chart-card text-center py-5">
+      <div class="spinner-border text-primary mb-2" role="status"></div>
+      <p class="muted mb-0">Loading interactive learning room…</p>
+    </div>
+  </div>
 </div>
-<div class="checkpoint-modal" id="checkpointModal"><div class="checkpoint-box"><div class="d-flex justify-content-between align-items-start"><div><div class="eyebrow">KNOWLEDGE CHECK</div><h2 class="mt-1">Stay engaged 🎯</h2></div><div class="stat-icon"><i class="bi bi-stars"></i></div></div><p id="cpQuestion" class="fw-bold mt-3"></p><div id="cpOptions"></div><div id="cpFeedback" class="small mt-2"></div></div></div>
-{% endblock %}
-{% block scripts %}
-<script>
-const video=document.getElementById("learningVideo"), courseId=video.dataset.courseId, modal=document.getElementById("checkpointModal");
-const checkpoints=[{% for cp in checkpoints %}{id:{{cp['id']}},time:{{cp['timestamp_seconds']}},question:{{cp['question']|tojson}},a:{{cp['option_a']|tojson}},b:{{cp['option_b']|tojson}},c:{{cp['option_c']|tojson}},d:{{cp['option_d']|tojson}}},{% endfor %}].sort((x,y)=>x.time-y.time);
-const done=new Set({{passed_ids|tojson}});
-const jsonHeaders={"Content-Type":"application/json","X-CSRF-Token":_csrfToken};
-let active=null, lastTime=video.currentTime, playedSinceReport=0, lastReport=0, reported={{course['progress']|tojson}};
 
-// Verified learning: the next unpassed checkpoint is a gate. Seeking past it jumps back to it.
-function nextGate(){return checkpoints.find(x=>!done.has(x.id));}
-function enforceGate(){
- const gate=nextGate();
- if(gate&&video.currentTime>=gate.time){
-  if(video.currentTime>gate.time+1.5)video.currentTime=gate.time;
-  if(active!==gate.id){active=gate.id;video.pause();openCP(gate);}
-  return true;
- }
- return false;
-}
-// Progress is reported every 15 s (and on pause/end), not on every timeupdate.
-function report(force){
- if(!video.duration)return;
- const now=Date.now();
- if(!force&&now-lastReport<15000)return;
- lastReport=now;
- const p=Math.min(100,(video.currentTime/video.duration)*100), played=Math.round(playedSinceReport);
- playedSinceReport=0;
- fetch(`/api/progress/${courseId}`,{method:"POST",headers:jsonHeaders,body:JSON.stringify({progress:p,watched_seconds:video.currentTime,played_seconds:played})})
-  .then(r=>r.json()).then(d=>{if(d.ok){reported=d.progress;showProgress(d.progress);}}).catch(()=>{});
-}
-function showProgress(p){document.getElementById("progressBar").style.width=p+"%";document.getElementById("progressText").textContent=Math.round(p)+"%";}
-video.addEventListener("timeupdate",()=>{
- const t=video.currentTime, d=t-lastTime; lastTime=t;
- if(!video.paused&&!video.seeking&&d>0&&d<2)playedSinceReport+=d; // count real playback only, not seeks
- if(!video.duration)return;
- if(enforceGate())return;
- showProgress(Math.max(reported,Math.min(100,(t/video.duration)*100)));
- report(false);
-});
-video.addEventListener("seeked",()=>{lastTime=video.currentTime;enforceGate();});
-video.addEventListener("play",()=>{if(active!==null)video.pause();});
-video.addEventListener("pause",()=>report(true));
-video.addEventListener("ended",()=>report(true));
-window.addEventListener("pagehide",()=>report(true));
-function openCP(cp){
- document.getElementById("cpQuestion").textContent=cp.question;
- const f=document.getElementById("cpFeedback");
- f.textContent="Answer correctly to unlock the next part of the video.";
- f.className="small mt-2 text-muted";
- const box=document.getElementById("cpOptions"); box.replaceChildren();
- ["A","B","C","D"].forEach(k=>{
-  // Build buttons with textContent so option text can never inject HTML.
-  const b=document.createElement("button"); b.className="option-btn"; b.dataset.a=k;
-  const s=document.createElement("strong"); s.textContent=k; b.append(s," — "+cp[k.toLowerCase()]);
-  b.onclick=async()=>{
-   const r=await fetch("/api/checkpoint",{method:"POST",headers:jsonHeaders,body:JSON.stringify({checkpoint_id:cp.id,answer:k})}),d=await r.json();
-   if(d.ok){done.add(cp.id);f.textContent="✓ Correct! Attendance checkpoint verified. Continuing…";f.className="small mt-2 text-success fw-bold";setTimeout(()=>{modal.classList.remove("show");active=null;video.play();report(true);},800)}
-   else{f.textContent=r.status!==200&&d.message?d.message:"✗ Not quite. Try again.";f.className="small mt-2 text-danger fw-bold"}
-  };
-  box.appendChild(b);
- });
- modal.classList.add("show");
+<script id="learn-payload" type="application/json">
+{
+  "course": {
+    "id": {{ course['id']|tojson }},
+    "title": {{ course['title']|tojson }},
+    "description": {{ course['description']|tojson }},
+    "category": {{ course['category']|tojson }},
+    "level": {{ course['level']|tojson }},
+    "video_url": {{ course['video_url']|tojson }},
+    "progress": {{ course['progress']|tojson }},
+    "completed": {{ course['completed']|tojson }}
+  },
+  "checkpoints": [
+    {% for cp in checkpoints %}
+    {
+      "id": {{ cp['id']|tojson }},
+      "timestamp_seconds": {{ cp['timestamp_seconds']|tojson }},
+      "question": {{ cp['question']|tojson }},
+      "option_a": {{ cp['option_a']|tojson }},
+      "option_b": {{ cp['option_b']|tojson }},
+      "option_c": {{ cp['option_c']|tojson }},
+      "option_d": {{ cp['option_d']|tojson }}
+    }{{ "," if not loop.last }}
+    {% endfor %}
+  ],
+  "passedIds": {{ passed_ids|tojson }},
+  "urls": {
+    "dashboard": {{ url_for('student_dashboard')|tojson }},
+    "assessments": {{ url_for('student_assessments', course_id=course['id'])|tojson }},
+    "checkpoint": {{ url_for('checkpoint')|tojson }},
+    "progress": {{ url_for('update_progress', course_id=course['id'])|tojson }}
+  }
 }
 </script>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='react/islands.js') }}"></script>
 {% endblock %}

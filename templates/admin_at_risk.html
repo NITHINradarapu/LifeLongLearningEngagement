@@ -1,81 +1,66 @@
 {% extends "base.html" %}
 {% block title %}At-Risk Learners — AdaptiveLearn{% endblock %}
 {% block content %}
-{% set eff = effectiveness %}
-<div class="dashboard-head">
-  <div>
-    <div class="eyebrow">ENGAGEMENT INTELLIGENCE</div>
-    <h1>At-risk learners</h1>
-    <p class="muted mb-0">Explainable dropout-risk scores from real learning activity, with personalised nudges and measured return rates.</p>
+<div id="react-admin-at-risk-root">
+  <div class="dashboard-head">
+    <div>
+      <div class="eyebrow">ENGAGEMENT INTELLIGENCE</div>
+      <h1>At-risk learners</h1>
+      <p class="muted mb-0">Explainable dropout-risk scores from real learning activity.</p>
+    </div>
   </div>
-  <form method="post" action="{{url_for('admin_nudge_high_risk')}}" onsubmit="return confirm('Send a personalised nudge to every high-risk learner not nudged in the last {{cooldown}} days?')">
-    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-    <button class="btn btn-gradient" {% if not counts['high'] %}disabled{% endif %}><i class="bi bi-send-fill me-1"></i> Nudge all high-risk</button>
-  </form>
-</div>
-
-<div class="row g-3">
-  <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-icon" style="background:#ef476f14;color:#d6335c"><i class="bi bi-exclamation-octagon-fill"></i></div><div class="stat-value">{{counts['high']}}</div><div class="stat-label">High risk (score ≥ {{thresholds[1]}})</div></div></div>
-  <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-icon" style="background:#f59e0b18;color:#b86e00"><i class="bi bi-exclamation-triangle-fill"></i></div><div class="stat-value">{{counts['medium']}}</div><div class="stat-label">Medium risk ({{thresholds[0]}}–{{thresholds[1]-1}})</div></div></div>
-  <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-icon"><i class="bi bi-send-check-fill"></i></div><div class="stat-value">{{eff['sent']}}</div><div class="stat-label">Nudges sent (30 days) · {{eff['automatic']}} automatic</div></div></div>
-  <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-icon" style="background:#18b77b14;color:#11895b"><i class="bi bi-arrow-return-left"></i></div><div class="stat-value">{{ '%.0f%%'|format(eff['return_rate']) if eff['return_rate'] is not none else '—' }}</div><div class="stat-label">Returned within {{return_hours}} h ({{eff['returned']}}/{{eff['evaluable']}}){% if eff['avg_hours_to_return'] is not none %} · avg {{eff['avg_hours_to_return']}} h{% endif %}</div></div></div>
-</div>
-
-<div class="row g-4 mt-1">
-  <div class="col-xl-8"><div class="chart-card h-100">
-    <div class="section-title mt-0"><h3>Risk trend (14 days)</h3><span class="badge-soft">Daily snapshots</span></div>
-    {% if history %}<div class="chart-wrap"><canvas id="riskTrend"></canvas></div>
-    {% else %}<div class="empty-state">The trend builds as daily snapshots are recorded.</div>{% endif %}
-  </div></div>
-  <div class="col-xl-4"><div class="chart-card h-100">
-    <h3 class="mb-3">How the score works</h3>
-    <ul class="method-list">
-      <li><strong>Inactivity</strong> (up to 35): days since the last learning action</li>
-      <li><strong>Weekly activity</strong> (up to 15): active days vs a target of 3 per week</li>
-      <li><strong>Quiz performance</strong> (up to 25): recent average below 60% or a sharp drop</li>
-      <li><strong>Checkpoint struggle</strong> (up to 10): checkpoints tried but not passed</li>
-      <li><strong>Stalled progress</strong> (up to 15): old enrolments under 50%, or no course started</li>
-    </ul>
-    <hr>
-    <p class="small muted mb-1"><i class="bi bi-robot me-1"></i>Automatic nudges: <strong>{{ auto_level if auto_level in ('high','medium') else 'off' }}</strong>{% if auto_level in ('high','medium') %} risk, at most one per learner every {{cooldown}} days{% endif %}.</p>
-    <p class="small muted mb-0"><i class="bi bi-envelope me-1"></i>Email delivery: <strong>{{ 'on' if email_enabled else 'off (in-app only; set SMTP_* in .env)' }}</strong>.</p>
-    {% if eff['by_reason'] %}<hr><div class="small fw-bold mb-2">Return rate by trigger</div>
-      {% for reason, b in eff['by_reason'].items() %}<div class="mini-row"><span>{{reason.replace('_',' ')|capitalize}}</span><strong>{{b['returned']}}/{{b['sent']}}</strong></div>{% endfor %}{% endif %}
-  </div></div>
-</div>
-
-<div class="section-title">
-  <h3>Learners by risk</h3>
-  <div class="risk-filter btn-group" role="group">
-    {% for key,label in [('all','All'),('high','High'),('medium','Medium'),('low','Low')] %}
-    <a class="btn btn-sm {{'btn-primary' if level==key else 'btn-outline-secondary'}}" href="{{url_for('admin_at_risk', level=key)}}">{{label}}</a>
+  <div class="chart-card">
+    {% for r in results %}
+      <div>{{r['student']['name']}} — {% for reason in r['reasons'] %}{{reason['label']}} {% endfor %}</div>
     {% endfor %}
   </div>
 </div>
-<div class="admin-table"><div class="table-responsive"><table class="table">
-<thead><tr><th>Learner</th><th>Risk</th><th>Why</th><th>Last activity</th><th>Last nudge</th><th></th></tr></thead>
-<tbody>
-{% for r in results %}{% set s = r['student'] %}{% set n = last_nudges.get(s['id']) %}
-<tr>
-  <td><div class="d-flex align-items-center gap-2"><div class="avatar">{{s['name'][0]|upper}}</div><div><a class="fw-bold text-decoration-none" href="{{url_for('admin_student_detail', student_id=s['id'])}}">{{s['name']}}</a><div class="small muted">{{s['email']}}</div></div></div></td>
-  <td style="min-width:120px"><div class="d-flex align-items-center gap-2"><span class="risk-score">{{r['score']}}</span><span class="risk-pill risk-{{r['level']}}">{{r['level']}}</span></div><div class="risk-bar"><span class="{{r['level']}}" style="width:{{r['score']}}%"></span></div></td>
-  <td><div class="reason-chips">{% for reason in r['reasons'] %}<span class="reason-chip" title="{{reason['detail']}}">{{reason['label']}}<b>+{{reason['points']}}</b></span>{% else %}<span class="small muted">On track</span>{% endfor %}</div></td>
-  <td class="small">{{r['signals']['last_activity']}}<div class="muted">{{r['signals']['days_inactive']}} day(s) ago</div></td>
-  <td class="small">{% if n %}{{n['sent_at'][:16].replace('T',' ')}}<div class="nudge-status {{'text-success' if n['returned_at'] else 'muted'}}">{% if n['returned_at'] %}<i class="bi bi-check-circle-fill"></i> Returned{% else %}Awaiting return{% endif %} · {{'auto' if n['sent_by'] is none else 'manual'}}</div>{% else %}<span class="muted">Never</span>{% endif %}</td>
-  <td class="text-end"><form method="post" action="{{url_for('admin_nudge_student', student_id=s['id'])}}">
-    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-    <input type="hidden" name="next" value="{{request.full_path}}">
-    <button class="btn btn-sm btn-outline-primary rounded-3"><i class="bi bi-send me-1"></i>Nudge</button></form></td>
-</tr>
-{% else %}<tr><td colspan="6" class="empty-state">No learners in this group.</td></tr>{% endfor %}
-</tbody></table></div></div>
+
+<script id="admin-at-risk-payload" type="application/json">
+{
+  "results": [
+    {% for r in results %}
+    {
+      "score": {{ r['score']|tojson }},
+      "level": {{ r['level']|tojson }},
+      "reasons": {{ r['reasons']|tojson }},
+      "signals": {{ r['signals']|tojson }},
+      "student": {
+        "id": {{ r['student']['id']|tojson }},
+        "name": {{ r['student']['name']|tojson }},
+        "email": {{ r['student']['email']|tojson }}
+      }
+    }{{ "," if not loop.last }}
+    {% endfor %}
+  ],
+  "counts": {{ counts|tojson }},
+  "level": {{ level|tojson }},
+  "lastNudges": {
+    {% for sid, n in last_nudges.items() %}
+    {{ (sid|string)|tojson }}: {
+      "id": {{ n['id']|tojson }},
+      "sent_at": {{ n['sent_at']|tojson }},
+      "returned_at": {{ n['returned_at']|tojson }},
+      "sent_by": {{ n['sent_by']|tojson }}
+    }{{ "," if not loop.last }}
+    {% endfor %}
+  },
+  "effectiveness": {{ effectiveness|tojson }},
+  "history": {{ history|tojson }},
+  "autoLevel": {{ auto_level|tojson }},
+  "emailEnabled": {{ email_enabled|tojson }},
+  "thresholds": [{{ thresholds[0]|tojson }}, {{ thresholds[1]|tojson }}],
+  "cooldown": {{ cooldown|tojson }},
+  "returnHours": {{ return_hours|tojson }},
+  "urls": {
+    "atRisk": {{ url_for('admin_at_risk')|tojson }},
+    "nudgeHigh": {{ url_for('admin_nudge_high_risk')|tojson }},
+    "studentDetailBase": {{ url_for('admin_student_detail', student_id=0)|tojson }},
+    "nudgeStudentBase": {{ url_for('admin_nudge_student', student_id=0)|tojson }}
+  }
+}
+</script>
 {% endblock %}
-{% block scripts %}{% if history %}<script>
-const riskHistory={{history|tojson}};
-new Chart(document.getElementById('riskTrend'),{data:{labels:riskHistory.map(h=>h.snapshot_date.slice(5)),datasets:[
- {type:'bar',label:'High',data:riskHistory.map(h=>h.high),backgroundColor:'#ef476fcc',stack:'n',yAxisID:'y'},
- {type:'bar',label:'Medium',data:riskHistory.map(h=>h.medium),backgroundColor:'#f59e0bcc',stack:'n',yAxisID:'y'},
- {type:'bar',label:'Low',data:riskHistory.map(h=>h.low),backgroundColor:'#18b77bcc',stack:'n',yAxisID:'y'},
- {type:'line',label:'Average score',data:riskHistory.map(h=>h.avg_score),borderColor:'#635bff',backgroundColor:'#635bff',tension:.35,yAxisID:'y1'}]},
- options:{responsive:true,maintainAspectRatio:false,scales:{x:{stacked:true,grid:{display:false}},y:{stacked:true,beginAtZero:true,ticks:{precision:0},title:{display:true,text:'Learners'}},y1:{position:'right',min:0,max:100,grid:{display:false},title:{display:true,text:'Avg risk'}}},plugins:{legend:{position:'bottom'}}}});
-</script>{% endif %}{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='react/islands.js') }}"></script>
+{% endblock %}

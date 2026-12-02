@@ -297,3 +297,49 @@ def test_registration_rejects_malformed_email(ctx):
         "confirm_password": "ValidPassword123!"
     })
     assert b"valid email address" in r.data
+
+
+def test_react_islands_serve_valid_payloads_and_bundle(ctx):
+    import json
+
+    bundle = ctx.client.get("/static/react/islands.js")
+    assert bundle.status_code == 200
+    assert len(bundle.data) > 1000
+
+    cid, _ = make_course(ctx)
+    with appmod.app.app_context():
+        appmod.ensure_database()
+        aid = appmod.save_assessment(cid, fake_quiz(5, "A"))
+
+    register_student(ctx.client, "react_student@test.local")
+    ctx.client.post(f"/student/enroll/{cid}")
+    sid = ctx.db().execute("SELECT id FROM users WHERE email='react_student@test.local'").fetchone()["id"]
+
+    student_pages = [
+        (f"/student/course/{cid}", "react-learn-root", "learn-payload"),
+        (f"/student/assessments/{cid}", "react-student-assessments-root", "student-assessments-payload"),
+        (f"/student/assessment/{aid}", "react-take-assessment-root", "take-assessment-payload"),
+        ("/analytics", "react-analytics-root", "analytics-payload"),
+    ]
+    for url, root_id, payload_id in student_pages:
+        html = ctx.client.get(url).data.decode("utf-8")
+        assert f'id="{root_id}"' in html, url
+        m = re.search(rf'<script id="{payload_id}" type="application/json">(.*?)</script>', html, re.S)
+        assert m, f"Missing JSON payload {payload_id} on {url}"
+        parsed = json.loads(m.group(1))
+        assert isinstance(parsed, dict)
+
+    ctx.client.get("/logout")
+    login(ctx.client, *ADMIN)
+
+    admin_pages = [
+        ("/admin/at-risk", "react-admin-at-risk-root", "admin-at-risk-payload"),
+        (f"/admin/student/{sid}", "react-admin-student-detail-root", "admin-student-detail-payload"),
+    ]
+    for url, root_id, payload_id in admin_pages:
+        html = ctx.client.get(url).data.decode("utf-8")
+        assert f'id="{root_id}"' in html, url
+        m = re.search(rf'<script id="{payload_id}" type="application/json">(.*?)</script>', html, re.S)
+        assert m, f"Missing JSON payload {payload_id} on {url}"
+        parsed = json.loads(m.group(1))
+        assert isinstance(parsed, dict)
