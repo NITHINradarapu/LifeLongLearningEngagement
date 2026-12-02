@@ -578,3 +578,56 @@ def test_adaptive_engine_whole_word_matching_and_difficulty_resolution(ctx):
         recs = adaptive_engine.build_recommendations(db, sid, limit=5)
         assert recs and recs[0]["id"] == cid2
         assert "Python Functions" in recs[0]["recommendation_reason"] or "Software Developer" in recs[0]["recommendation_reason"]
+
+
+def test_sm2_algorithm_and_review_workflow(ctx):
+    import json
+    from datetime import date, timedelta
+    import spaced_repetition
+
+    # 1. Pure SM-2 math verification
+    today = date(2026, 6, 1)
+    r1 = spaced_repetition.sm2_schedule(0, 2.5, 0, quality=5, today=today)
+    assert r1["repetitions"] == 1 and r1["interval_days"] == 1 and r1["ease_factor"] == 2.6
+    r2 = spaced_repetition.sm2_schedule(r1["repetitions"], r1["ease_factor"], r1["interval_days"], quality=4, today=today)
+    assert r2["repetitions"] == 2 and r2["interval_days"] == 6
+    r3 = spaced_repetition.sm2_schedule(r2["repetitions"], r2["ease_factor"], r2["interval_days"], quality=4, today=today)
+    assert r3["repetitions"] == 3 and r3["interval_days"] == round(6 * r2["ease_factor"])
+    # Quality < 3 resets repetitions and sets interval to 1 day; EF floored at 1.3
+    r_fail = spaced_repetition.sm2_schedule(3, 1.35, 15, quality=0, today=today)
+    assert r_fail["repetitions"] == 0 and r_fail["interval_days"] == 1 and r_fail["ease_factor"] == 1.3
+
+    # 2. Assessment submission auto-enrolls missed questions as due today and strips answer keys on /student/reviews
+    cid, _ = make_course(ctx)
+    with appmod.app.app_context():
+        aid = appmod.save_assessment(cid, fake_quiz(5, "A"))
+
+    register_student(ctx.client, "sm2_a@test.local")
+    ctx.client.post(f"/student/enroll/{cid}")
+    qids = [r["id"] for r in ctx.db().execute("SELECT id FROM assessment_questions WHERE assessment_id=? ORDER BY id", (aid,))]
+    # Answer Q0..Q2 right, Q3..Q4 wrong -> 2 items due today
+    ans = {str(qids[0]): "A", str(qids[1]): "A", str(qids[2]): "A", str(qids[3]): "B", str(qids[4]): "C"}
+    ctx.client.post(f"/api/assessment/{aid}/submit", json={"answers": ans})
+
+    rev_page = ctx.client.get("/student/reviews")
+    assert rev_page.status_code == 200
+    html = rev_page.data.decode("utf-8")
+    assert 'id="react-reviews-root"' in html
+    m = re.search(r'<script id="reviews-payload" type="application/json">(.*?)</script>', html, re.S)
+    payload = json.loads(m.group(1))
+    assert len(payload["dueItems"]) == 2
+    assert "correct_answer" not in payload["dueItems"][0]
+
+    item_id = payload["dueItems"][0]["id"]
+    chk = ctx.client.post(f"/api/student/reviews/{item_id}/check", json={"answer": "A"})
+    assert chk.status_code == 200 and chk.json["is_correct"] is True
+
+    sub = ctx.client.post(f"/api/student/reviews/{item_id}", json={"quality": 5})
+    assert sub.status_code == 200 and sub.json["item"]["interval_days"] == 1
+    assert sub.json["summary"]["due_count"] == 1
+
+    # 3. Cross-student isolation: student B cannot check or submit student A's review item
+    ctx.client.post("/logout")
+    register_student(ctx.client, "sm2_b@test.local")
+    assert ctx.client.post(f"/api/student/reviews/{item_id}/check", json={"answer": "A"}).status_code == 404
+    assert ctx.client.post(f"/api/student/reviews/{item_id}", json={"quality": 4}).status_code == 404
