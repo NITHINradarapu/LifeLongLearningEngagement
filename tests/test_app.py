@@ -702,3 +702,108 @@ def test_student_profile_skill_gaps_and_career_roadmap(ctx):
         gaps = adaptive_engine.analyze_skill_gaps(appmod.get_db(), sid)
         gap_names = {g["skill"] for g in gaps["gap_skills"]}
         assert {"SQL Queries", "Window Functions"} <= gap_names
+
+
+def test_phase_6_youtube_captions_transcript_and_checkpoint_timing(ctx):
+    """Phase 6: YouTube ID extraction, captions_url validation, transcript, and checkpoint timing."""
+    import json
+
+    assert appmod.extract_youtube_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    assert appmod.extract_youtube_id("https://youtu.be/dQw4w9WgXcQ?t=42") == "dQw4w9WgXcQ"
+    assert appmod.extract_youtube_id("https://www.youtube.com/embed/dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    assert appmod.extract_youtube_id("/static/video.mp4") is None
+
+    login(ctx.client, *ADMIN)
+
+    # Invalid captions_url should be rejected
+    bad_resp = ctx.client.post(
+        "/admin/course/new",
+        data={
+            "title": "Bad Captions Course",
+            "category": "Programming",
+            "level": "beginner",
+            "career_target": "Developer",
+            "description": "Test",
+            "duration_hours": "1",
+            "video_url": "https://youtu.be/dQw4w9WgXcQ",
+            "captions_url": "javascript:alert(1)",
+            "transcript": "Hello world",
+            "published": "1",
+        },
+        follow_redirects=True,
+    )
+    assert bad_resp.status_code == 200
+    assert b"Captions URL must start with" in bad_resp.data
+
+    # Valid YouTube course + static captions + transcript
+    ok_resp = ctx.client.post(
+        "/admin/course/new",
+        data={
+            "title": "Accessible Video Python",
+            "category": "Programming",
+            "level": "beginner",
+            "career_target": "Developer",
+            "description": "Video learning with captions and transcript.",
+            "duration_hours": "2",
+            "video_url": "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+            "captions_url": "static/captions/python.vtt",
+            "transcript": "00:00 Welcome to accessible Python.\n00:30 Variables and types.",
+            "published": "1",
+        },
+        follow_redirects=True,
+    )
+    assert ok_resp.status_code == 200
+    cid = ctx.db().execute(
+        "SELECT id FROM courses WHERE title='Accessible Video Python'"
+    ).fetchone()["id"]
+
+    # Add checkpoint with custom time_limit_seconds
+    cp_resp = ctx.client.post(
+        f"/admin/course/{cid}/checkpoint/add",
+        data={
+            "timestamp_seconds": "20",
+            "question": "Which language is covered?",
+            "option_a": "Python",
+            "option_b": "COBOL",
+            "option_c": "Pascal",
+            "option_d": "Fortran",
+            "correct_option": "A",
+            "time_limit_seconds": "45",
+        },
+        follow_redirects=True,
+    )
+    assert cp_resp.status_code == 200
+    cp = ctx.db().execute(
+        "SELECT id, time_limit_seconds FROM checkpoints WHERE course_id=?",
+        (cid,),
+    ).fetchone()
+    assert cp["time_limit_seconds"] == 45
+
+    ctx.client.post("/logout")
+    register_student(ctx.client, email="vlearner@test.local")
+    ctx.client.post(f"/student/enroll/{cid}", follow_redirects=True)
+
+    learn_resp = ctx.client.get(f"/student/course/{cid}")
+    assert learn_resp.status_code == 200
+    html = learn_resp.data.decode("utf-8")
+    m = re.search(r'<script id="learn-payload" type="application/json">(.*?)</script>', html, re.S)
+    assert m is not None
+    payload = json.loads(m.group(1))
+    assert payload["course"]["youtube_id"] == "M7lc1UVf-VE"
+    assert payload["course"]["captions_url"] == "/static/captions/python.vtt"
+    assert "Welcome to accessible Python" in payload["course"]["transcript"]
+    assert payload["checkpoints"][0]["time_limit_seconds"] == 45
+
+    # Submit checkpoint with response_ms
+    ans_resp = ctx.client.post(
+        "/api/checkpoint",
+        json={"checkpoint_id": cp["id"], "answer": "A", "response_ms": 4320},
+    )
+    assert ans_resp.status_code == 200
+    assert ans_resp.get_json()["ok"] is True
+    attempt = ctx.db().execute(
+        "SELECT response_ms FROM checkpoint_attempts WHERE checkpoint_id=? ORDER BY id DESC LIMIT 1",
+        (cp["id"],),
+    ).fetchone()
+    assert attempt["response_ms"] == 4320
+

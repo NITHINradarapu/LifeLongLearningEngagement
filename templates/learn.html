@@ -28,6 +28,9 @@
     "category": {{ course['category']|tojson }},
     "level": {{ course['level']|tojson }},
     "video_url": {{ course['video_url']|tojson }},
+    "youtube_id": {{ youtube_id|tojson }},
+    "captions_url": {{ (course['captions_url'] if 'captions_url' in course.keys() else '')|tojson }},
+    "transcript": {{ (course['transcript'] if 'transcript' in course.keys() else '')|tojson }},
     "progress": {{ course['progress']|tojson }},
     "last_watched": {{ (course['last_watched'] or 0)|tojson }},
     "completed": {{ course['completed']|tojson }}
@@ -37,6 +40,7 @@
     {
       "id": {{ cp['id']|tojson }},
       "timestamp_seconds": {{ cp['timestamp_seconds']|tojson }},
+      "time_limit_seconds": {{ (cp['time_limit_seconds'] if 'time_limit_seconds' in cp.keys() else 30)|tojson }},
       "question": {{ cp['question']|tojson }},
       "option_a": {{ cp['option_a']|tojson }},
       "option_b": {{ cp['option_b']|tojson }},
