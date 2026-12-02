@@ -7,6 +7,7 @@ import StudentAssessments from './islands/StudentAssessments';
 import StudentAnalytics from './islands/StudentAnalytics';
 import AdminAtRisk from './islands/AdminAtRisk';
 import AdminStudentDetail from './islands/AdminStudentDetail';
+import ReviewSession from './islands/ReviewSession';
 
 const ISLANDS = {
   'react-learn-root': { Component: LearnRoom, payloadId: 'learn-payload' },
@@ -15,6 +16,7 @@ const ISLANDS = {
   'react-analytics-root': { Component: StudentAnalytics, payloadId: 'analytics-payload' },
   'react-admin-at-risk-root': { Component: AdminAtRisk, payloadId: 'admin-at-risk-payload' },
   'react-admin-student-detail-root': { Component: AdminStudentDetail, payloadId: 'admin-student-detail-payload' },
+  'react-reviews-root': { Component: ReviewSession, payloadId: 'reviews-payload' },
 };
 
 function mountIslands() {

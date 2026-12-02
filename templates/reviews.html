@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Spaced Repetition Revision — AdaptiveLearn{% endblock %}
+{% block content %}
+<div id="react-reviews-root">
+  <div class="dashboard-head">
+    <div>
+      <div class="eyebrow">SM-2 SPACED REPETITION</div>
+      <h1>Revision Queue</h1>
+      <p class="muted mb-0">Strengthen long-term retention with adaptive review intervals.</p>
+    </div>
+  </div>
+  <div class="chart-card text-center py-5">
+    <div class="spinner-border text-primary mb-2" role="status"></div>
+    <p class="muted mb-0">Loading your due revision items…</p>
+  </div>
+</div>
+
+<script id="reviews-payload" type="application/json">
+{
+  "dueItems": {{ due_items|tojson }},
+  "upcoming": {{ upcoming|tojson }},
+  "summary": {{ summary|tojson }},
+  "urls": {
+    "dashboard": {{ url_for('student_dashboard')|tojson }},
+    "courses": {{ url_for('course_catalog')|tojson }},
+    "checkBase": {{ url_for('student_review_check', item_id=0)|tojson }},
+    "submitBase": {{ url_for('student_review_submit', item_id=0)|tojson }}
+  }
+}
+</script>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='react/islands.js') }}"></script>
+{% endblock %}
