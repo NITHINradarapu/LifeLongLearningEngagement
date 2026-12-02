@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}AI Observability — AdaptiveLearn{% endblock %}
+{% block content %}
+<div class="dashboard-head">
+  <div>
+    <div class="eyebrow">SYSTEM TELEMETRY &amp; DIAGNOSTICS</div>
+    <h1>AI Observability &amp; Topic Difficulty</h1>
+    <p class="muted">Real latency, token usage reported by Gemini metadata, error categories, and topic struggle metrics.</p>
+  </div>
+  <a class="btn btn-light" href="{{ url_for('admin_dashboard') }}"><i class="bi bi-arrow-left me-1"></i>Back to Overview</a>
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-6 col-lg-3">
+    <div class="stat-card">
+      <div class="stat-icon"><i class="bi bi-cpu"></i></div>
+      <div class="stat-value">{{ summary['total'] or 0 }}</div>
+      <div class="stat-label">Total AI Calls ({{ summary['assessment_calls'] or 0 }} quiz · {{ summary['tutor_calls'] or 0 }} tutor)</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="stat-card">
+      <div class="stat-icon"><i class="bi bi-check-circle"></i></div>
+      <div class="stat-value">{{ summary['succeeded'] or 0 }} / {{ summary['failed'] or 0 }}</div>
+      <div class="stat-label">Succeeded / Failed</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="stat-card">
+      <div class="stat-icon"><i class="bi bi-stopwatch"></i></div>
+      <div class="stat-value">{{ '%.0f ms'|format(summary['avg_latency_ms']) if summary['avg_latency_ms'] is not none else '—' }}</div>
+      <div class="stat-label">Mean API Latency</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="stat-card">
+      <div class="stat-icon"><i class="bi bi-braces"></i></div>
+      <div class="stat-value">
+        {% if summary['total_input_tokens'] is not none or summary['total_output_tokens'] is not none %}
+          {{ (summary['total_input_tokens'] or 0) + (summary['total_output_tokens'] or 0) }}
+        {% else %}
+          —
+        {% endif %}
+      </div>
+      <div class="stat-label">Recorded Tokens (In {{ summary['total_input_tokens'] if summary['total_input_tokens'] is not none else '—' }} · Out {{ summary['total_output_tokens'] if summary['total_output_tokens'] is not none else '—' }})</div>
+    </div>
+  </div>
+</div>
+
+{% if topic_difficulty %}
+<div class="chart-card mb-4">
+  <div class="section-title mt-0"><h3>Challenging Topics Across Learners</h3><span class="badge-soft">Lowest average accuracy</span></div>
+  <div class="admin-table">
+    <table class="table mb-0">
+      <thead><tr><th>Topic</th><th>Learners Assessed</th><th>Average Accuracy</th></tr></thead>
+      <tbody>
+        {% for td in topic_difficulty %}
+        <tr>
+          <td><strong>{{ td['topic'] }}</strong></td>
+          <td>{{ td['learner_count'] }}</td>
+          <td>{{ '%.1f'|format(td['avg_accuracy']) }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<div class="chart-card">
+  <div class="section-title mt-0"><h3>Recent AI Requests</h3><span class="muted small">{{ recent_logs|length }} recent records</span></div>
+  <div class="admin-table">
+    <table class="table mb-0">
+      <thead><tr><th>Time</th><th>Type</th><th>Course</th><th>Model</th><th>Status</th><th>Latency</th><th>Tokens (In / Out)</th><th>Error Category</th></tr></thead>
+      <tbody>
+        {% for l in recent_logs %}
+        <tr>
+          <td><small>{{ l['created_at'][:19].replace('T', ' ') }}</small></td>
+          <td><span class="badge-soft">{{ l['request_type'] or 'assessment' }}</span></td>
+          <td>{{ l['course_title'] or '—' }}</td>
+          <td><small>{{ l['model'] }}</small></td>
+          <td>
+            {% if l['status'] == 'success' %}<span class="badge bg-success-subtle text-success">success</span>
+            {% elif l['status'] == 'failed' %}<span class="badge bg-danger-subtle text-danger">failed</span>
+            {% else %}<span class="badge bg-secondary-subtle text-secondary">{{ l['status'] }}</span>{% endif %}
+          </td>
+          <td>{{ (l['latency_ms'] ~ ' ms') if l['latency_ms'] is not none else '—' }}</td>
+          <td>{{ l['input_tokens'] if l['input_tokens'] is not none else '—' }} / {{ l['output_tokens'] if l['output_tokens'] is not none else '—' }}</td>
+          <td>{{ l['error_category'] or '—' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8" class="empty-state">No AI telemetry recorded yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

@@ -361,6 +361,20 @@ def init_db():
         db.execute("ALTER TABLE checkpoints ADD COLUMN time_limit_seconds INTEGER NOT NULL DEFAULT 30")
     if "response_ms" not in {r[1] for r in db.execute("PRAGMA table_info(checkpoint_attempts)").fetchall()}:
         db.execute("ALTER TABLE checkpoint_attempts ADD COLUMN response_ms INTEGER")
+    ai_log_cols = {r[1] for r in db.execute("PRAGMA table_info(ai_generation_logs)").fetchall()}
+    if "request_type" not in ai_log_cols:
+        db.execute("ALTER TABLE ai_generation_logs ADD COLUMN request_type TEXT NOT NULL DEFAULT 'assessment'")
+        db.execute(
+            "UPDATE ai_generation_logs SET request_type='tutor' WHERE prompt_context LIKE '[TUTOR%'"
+        )
+    if "latency_ms" not in ai_log_cols:
+        db.execute("ALTER TABLE ai_generation_logs ADD COLUMN latency_ms INTEGER")
+    if "input_tokens" not in ai_log_cols:
+        db.execute("ALTER TABLE ai_generation_logs ADD COLUMN input_tokens INTEGER")
+    if "output_tokens" not in ai_log_cols:
+        db.execute("ALTER TABLE ai_generation_logs ADD COLUMN output_tokens INTEGER")
+    if "error_category" not in ai_log_cols:
+        db.execute("ALTER TABLE ai_generation_logs ADD COLUMN error_category TEXT")
 
     # Create the first administrator from environment variables. No demo student is created.
     admin_email = os.environ.get("ADMIN_EMAIL", "admin@adaptivelearn.local").strip().lower()
@@ -648,6 +662,19 @@ def get_adaptive_context(student_id, course_id):
     return student, course, history, topics
 
 
+def _classify_ai_error(exc: Exception) -> str:
+    msg = str(exc).lower()
+    if "quota" in msg or "429" in msg or "rate" in msg:
+        return "rate_limit"
+    if "api key" in msg or "permission" in msg or "401" in msg or "403" in msg:
+        return "auth_config"
+    if "validation" in msg or "json" in msg or "too few questions" in msg or "empty" in msg:
+        return "invalid_output"
+    if isinstance(exc, ValueError):
+        return "validation_error"
+    return "provider_error"
+
+
 def generate_ai_quiz(student_id, course_id, count=10, difficulty="adaptive", admin_id=None, topic=""):
     if not GEMINI_SDK_AVAILABLE:
         raise RuntimeError("Google GenAI SDK is not installed. Run: pip install -r requirements.txt")
@@ -697,9 +724,10 @@ Rules:
 """
 
     log_id = None
+    t0 = time.perf_counter()
     try:
-        cur = db.execute("""INSERT INTO ai_generation_logs(admin_id,student_id,course_id,model,question_count,prompt_context,status,created_at)
-                            VALUES(?,?,?,?,?,?,?,?)""", (admin_id, student_id, course_id, GEMINI_MODEL, count, prompt[:4000], "started", datetime.now().isoformat()))
+        cur = db.execute("""INSERT INTO ai_generation_logs(admin_id,student_id,course_id,model,question_count,prompt_context,status,request_type,created_at)
+                            VALUES(?,?,?,?,?,?,?,?,?)""", (admin_id, student_id, course_id, GEMINI_MODEL, count, prompt[:4000], "started", "assessment", datetime.now().isoformat()))
         log_id = cur.lastrowid
         db.commit()
         client = genai.Client(api_key=api_key)
@@ -708,18 +736,31 @@ Rules:
             contents=prompt,
             config={"response_mime_type": "application/json", "response_schema": AIQuiz},
         )
+        latency_ms = max(0, int((time.perf_counter() - t0) * 1000))
+        usage = ai_engine._extract_usage_dict(response)
         quiz = response.parsed if getattr(response, "parsed", None) else AIQuiz.model_validate_json(response.text)
         if len(quiz.questions) < 5:
             raise RuntimeError("Gemini returned too few questions. Please regenerate the assessment.")
         if len(quiz.questions) > 30:
             quiz.questions = quiz.questions[:30]
         if log_id:
-            db.execute("UPDATE ai_generation_logs SET status='success' WHERE id=?", (log_id,))
+            db.execute(
+                """UPDATE ai_generation_logs
+                   SET status='success', latency_ms=?, input_tokens=?, output_tokens=?
+                   WHERE id=?""",
+                (latency_ms, usage.get("input_tokens"), usage.get("output_tokens"), log_id),
+            )
             db.commit()
         return quiz
     except Exception as exc:
+        latency_ms = max(0, int((time.perf_counter() - t0) * 1000))
         if log_id:
-            db.execute("UPDATE ai_generation_logs SET status='failed',error_message=? WHERE id=?", (str(exc)[:1000], log_id))
+            db.execute(
+                """UPDATE ai_generation_logs
+                   SET status='failed', error_message=?, error_category=?, latency_ms=?
+                   WHERE id=?""",
+                (str(exc)[:1000], _classify_ai_error(exc), latency_ms, log_id),
+            )
             db.commit()
         raise
 
@@ -1305,7 +1346,27 @@ def analytics():
         WHERE student_id = ?
         ORDER BY accuracy ASC
     """, (student_id,)).fetchall()
-    return render_template("analytics.html", user=current_user(), results=results, attendance=attendance, topics=topics)
+    review_summary = spaced_repetition.get_review_summary(db, student_id)
+    since_14d = (datetime.now() - timedelta(days=14)).isoformat()
+    review_logs_recent = db.execute(
+        """SELECT substr(reviewed_at, 1, 10) AS review_date,
+                  COUNT(*) AS count,
+                  SUM(CASE WHEN quality >= 3 THEN 1 ELSE 0 END) AS remembered
+           FROM review_logs
+           WHERE student_id=? AND reviewed_at >= ?
+           GROUP BY substr(reviewed_at, 1, 10)
+           ORDER BY review_date ASC""",
+        (student_id, since_14d),
+    ).fetchall()
+    return render_template(
+        "analytics.html",
+        user=current_user(),
+        results=results,
+        attendance=attendance,
+        topics=topics,
+        review_summary=review_summary,
+        review_activity=[dict(r) for r in review_logs_recent],
+    )
 
 
 @app.route("/courses")
@@ -1571,16 +1632,19 @@ def student_course_tutor(course_id):
 
     log_id = None
     now = datetime.now().isoformat()
+    t0 = time.perf_counter()
     try:
         cur = db.execute(
-            """INSERT INTO ai_generation_logs(admin_id,student_id,course_id,model,question_count,prompt_context,status,created_at)
-               VALUES(NULL,?,?,?,?,?,?,?)""",
-            (student_id, course_id, GEMINI_MODEL, 1, f"[TUTOR:{style}] {message[:500]}", "started", now),
+            """INSERT INTO ai_generation_logs(admin_id,student_id,course_id,model,question_count,prompt_context,status,request_type,created_at)
+               VALUES(NULL,?,?,?,?,?,?,?,?)""",
+            (student_id, course_id, GEMINI_MODEL, 1, f"[TUTOR:{style}] {message[:500]}", "started", "tutor", now),
         )
         log_id = cur.lastrowid
         db.commit()
 
         reply_text = generate_tutor_reply(context, history, message, style=style)
+        latency_ms = max(0, int((time.perf_counter() - t0) * 1000))
+        usage = getattr(reply_text, "usage", None) or {}
 
         u_cur = db.execute(
             """INSERT INTO tutor_messages(student_id,course_id,role,style,content,created_at)
@@ -1591,9 +1655,14 @@ def student_course_tutor(course_id):
         a_cur = db.execute(
             """INSERT INTO tutor_messages(student_id,course_id,role,style,content,created_at)
                VALUES(?,?,'assistant',?,?,?)""",
-            (student_id, course_id, style, reply_text, reply_time),
+            (student_id, course_id, style, str(reply_text), reply_time),
         )
-        db.execute("UPDATE ai_generation_logs SET status='success' WHERE id=?", (log_id,))
+        db.execute(
+            """UPDATE ai_generation_logs
+               SET status='success', latency_ms=?, input_tokens=?, output_tokens=?
+               WHERE id=?""",
+            (latency_ms, usage.get("input_tokens"), usage.get("output_tokens"), log_id),
+        )
         db.commit()
         update_streak(student_id)
         record_learning_action(student_id)
@@ -1601,17 +1670,29 @@ def student_course_tutor(course_id):
         return jsonify({
             "ok": True,
             "user_message": {"id": u_cur.lastrowid, "role": "user", "style": style, "content": message, "created_at": now},
-            "assistant_message": {"id": a_cur.lastrowid, "role": "assistant", "style": style, "content": reply_text, "created_at": reply_time},
+            "assistant_message": {"id": a_cur.lastrowid, "role": "assistant", "style": style, "content": str(reply_text), "created_at": reply_time},
             "remaining_today": max(0, STUDENT_TUTOR_DAILY_LIMIT - (used + 1)),
         })
     except (ValueError, RuntimeError) as exc:
+        latency_ms = max(0, int((time.perf_counter() - t0) * 1000))
         if log_id:
-            db.execute("UPDATE ai_generation_logs SET status='failed',error_message=? WHERE id=?", (str(exc)[:1000], log_id))
+            db.execute(
+                """UPDATE ai_generation_logs
+                   SET status='failed', error_message=?, error_category=?, latency_ms=?
+                   WHERE id=?""",
+                (str(exc)[:1000], _classify_ai_error(exc), latency_ms, log_id),
+            )
             db.commit()
         return jsonify({"ok": False, "message": str(exc)}), 500
     except Exception as exc:
+        latency_ms = max(0, int((time.perf_counter() - t0) * 1000))
         if log_id:
-            db.execute("UPDATE ai_generation_logs SET status='failed',error_message=? WHERE id=?", (str(exc)[:1000], log_id))
+            db.execute(
+                """UPDATE ai_generation_logs
+                   SET status='failed', error_message=?, error_category=?, latency_ms=?
+                   WHERE id=?""",
+                (str(exc)[:1000], _classify_ai_error(exc), latency_ms, log_id),
+            )
             db.commit()
         app.logger.exception("Unexpected AI Tutor error")
         return jsonify({"ok": False, "message": "AI Tutor is temporarily unavailable. Please try again later."}), 500
@@ -1909,8 +1990,69 @@ def admin_dashboard():
     risks = engagement.evaluate_all(db)
     risk_summary = {"high": sum(r["level"] == "high" for r in risks), "medium": sum(r["level"] == "medium" for r in risks),
                     "top": risks[:3], "effectiveness": engagement.nudge_effectiveness(db)}
+    course_analytics = db.execute(
+        """SELECT c.id, c.title,
+                  COUNT(DISTINCT e.student_id) AS enrolled_count,
+                  SUM(CASE WHEN e.completed=1 THEN 1 ELSE 0 END) AS completed_count,
+                  COALESCE(AVG(aa.score), 0) AS avg_score
+           FROM courses c
+           LEFT JOIN enrollments e ON e.course_id = c.id
+           LEFT JOIN assessments a ON a.course_id = c.id
+           LEFT JOIN assessment_attempts aa ON aa.assessment_id = a.id
+           GROUP BY c.id
+           ORDER BY enrolled_count DESC, c.id DESC"""
+    ).fetchall()
+    ai_obs = db.execute(
+        """SELECT COUNT(*) AS total,
+                  SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) AS succeeded,
+                  SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
+                  AVG(CASE WHEN latency_ms IS NOT NULL THEN latency_ms END) AS avg_latency_ms,
+                  SUM(COALESCE(input_tokens, 0)) AS total_input_tokens,
+                  SUM(COALESCE(output_tokens, 0)) AS total_output_tokens
+           FROM ai_generation_logs"""
+    ).fetchone()
     return render_template("admin_dashboard.html", stats=stats, courses=courses, messages=messages, unread_messages=unread_messages,
-                           risk_summary=risk_summary)
+                           risk_summary=risk_summary, course_analytics=course_analytics, ai_obs=ai_obs)
+
+
+@app.route("/admin/ai-observability")
+@login_required
+@role_required("admin")
+def admin_ai_observability():
+    """Admin diagnostics for AI latency, token usage (real usage_metadata only), and errors."""
+    db = get_db()
+    summary = db.execute(
+        """SELECT COUNT(*) AS total,
+                  SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) AS succeeded,
+                  SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
+                  SUM(CASE WHEN request_type='tutor' THEN 1 ELSE 0 END) AS tutor_calls,
+                  SUM(CASE WHEN request_type!='tutor' OR request_type IS NULL THEN 1 ELSE 0 END) AS assessment_calls,
+                  AVG(CASE WHEN latency_ms IS NOT NULL THEN latency_ms END) AS avg_latency_ms,
+                  SUM(input_tokens) AS total_input_tokens,
+                  SUM(output_tokens) AS total_output_tokens
+           FROM ai_generation_logs"""
+    ).fetchone()
+    recent_logs = db.execute(
+        """SELECT l.id, l.model, l.request_type, l.question_count, l.status,
+                  l.latency_ms, l.input_tokens, l.output_tokens, l.error_category,
+                  l.error_message, l.created_at, c.title AS course_title
+           FROM ai_generation_logs l
+           LEFT JOIN courses c ON c.id = l.course_id
+           ORDER BY l.id DESC LIMIT 60"""
+    ).fetchall()
+    topic_difficulty = db.execute(
+        """SELECT topic, COUNT(*) AS learner_count, AVG(accuracy) AS avg_accuracy
+           FROM learner_topic_performance
+           GROUP BY topic
+           HAVING learner_count >= 1
+           ORDER BY avg_accuracy ASC LIMIT 12"""
+    ).fetchall()
+    return render_template(
+        "admin_ai_observability.html",
+        summary=summary,
+        recent_logs=recent_logs,
+        topic_difficulty=topic_difficulty,
+    )
 
 
 def _has_prerequisite_cycle(db, course_id: int, prereq_id: int) -> bool:

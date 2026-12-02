@@ -18,7 +18,7 @@ ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler, 
  * filterable cognitive topic mastery, and searchable attendance logs.
  */
 export default function StudentAnalytics({ payload }) {
-  const { results, attendance, topics } = payload;
+  const { results, attendance, topics, review_summary = {}, review_activity = [] } = payload;
 
   const [topicFilter, setTopicFilter] = useState('all');
   const [attendanceQuery, setAttendanceQuery] = useState('');
@@ -28,6 +28,11 @@ export default function StudentAnalytics({ payload }) {
     const sum = results.reduce((acc, r) => acc + Number(r.score || 0), 0);
     return Math.round(sum / results.length);
   }, [results]);
+
+  const totalRecentReviews = useMemo(
+    () => review_activity.reduce((acc, r) => acc + Number(r.count || 0), 0),
+    [review_activity]
+  );
 
   const chartData = useMemo(() => {
     const ordered = [...results].reverse();
@@ -131,12 +136,32 @@ export default function StudentAnalytics({ payload }) {
             <div className="section-title mt-0">
               <h3>Performance snapshot</h3>
             </div>
-            <div className="text-center py-4">
+            <div className="text-center py-3">
               <div className="display-3 fw-bold text-primary">{avgScore}%</div>
-              <p className="muted">Average recorded quiz score</p>
-              <i className="bi bi-graph-up-arrow fs-1 text-success"></i>
-              <p className="small muted mt-3">
-                Your quiz results and completion times can be used to refine future recommendations.
+              <p className="muted mb-2">Average recorded quiz score</p>
+              <i className="bi bi-graph-up-arrow fs-2 text-success"></i>
+              <div className="row g-2 mt-3 text-start">
+                <div className="col-4">
+                  <div className="p-2 rounded-3 bg-light text-center">
+                    <div className="fw-bold text-primary">{review_summary.due_count || 0}</div>
+                    <div className="text-muted" style={{ fontSize: '11px' }}>SM-2 Due</div>
+                  </div>
+                </div>
+                <div className="col-4">
+                  <div className="p-2 rounded-3 bg-light text-center">
+                    <div className="fw-bold text-success">{review_summary.mastered_count || 0}</div>
+                    <div className="text-muted" style={{ fontSize: '11px' }}>Mastered</div>
+                  </div>
+                </div>
+                <div className="col-4">
+                  <div className="p-2 rounded-3 bg-light text-center">
+                    <div className="fw-bold text-dark">{totalRecentReviews}</div>
+                    <div className="text-muted" style={{ fontSize: '11px' }}>14d Reviews</div>
+                  </div>
+                </div>
+              </div>
+              <p className="small muted mt-3 mb-0">
+                Your quiz scores, response pace, and SM-2 spaced repetition intervals guide recommendations.
               </p>
             </div>
           </div>
