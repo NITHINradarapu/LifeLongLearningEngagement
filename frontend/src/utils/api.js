@@ -18,6 +18,37 @@ export function readPayload(elementId) {
   }
 }
 
+export async function apiGet(url) {
+  const response = await fetch(url, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    data = { ok: false, message: 'Unexpected server response.' };
+  }
+  return { status: response.status, ok: response.ok, data };
+}
+
+export async function apiDelete(url) {
+  const response = await fetch(url, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: {
+      'X-CSRF-Token': getCsrfToken(),
+    },
+  });
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    data = { ok: false, message: 'Unexpected server response.' };
+  }
+  return { status: response.status, ok: response.ok, data };
+}
+
 export async function apiPost(url, body = {}) {
   const response = await fetch(url, {
     method: 'POST',

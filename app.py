@@ -20,6 +20,7 @@ from flask import Flask, render_template, request, redirect, url_for, session, f
 from werkzeug.security import generate_password_hash, check_password_hash
 
 import engagement
+import ai_engine
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.path.join(BASE_DIR, "learninglearning.db")
@@ -57,6 +58,7 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or os.environ.get("GOOGLE_GENAI_MO
 MAX_PLAYBACK_REPORT_SECONDS = 60
 # Learner-triggered Gemini generations allowed per rolling 24 hours (protects the API quota).
 STUDENT_AI_DAILY_LIMIT = int(os.environ.get("STUDENT_AI_DAILY_LIMIT", "5"))
+STUDENT_TUTOR_DAILY_LIMIT = int(os.environ.get("STUDENT_TUTOR_DAILY_LIMIT", "25"))
 LEVELS = ("beginner", "intermediate", "advanced")
 DIFFICULTIES = ("adaptive",) + LEVELS
 # Engagement risk engine (see engagement.py). The cycle re-scores every learner and
@@ -334,6 +336,9 @@ def init_db():
     # Daily goals track real watch time in seconds; completed_minutes is derived from it.
     if "completed_seconds" not in {r[1] for r in db.execute("PRAGMA table_info(daily_learning_goals)").fetchall()}:
         db.execute("ALTER TABLE daily_learning_goals ADD COLUMN completed_seconds REAL NOT NULL DEFAULT 0")
+    # Instructor-authored lesson notes / supporting material for the AI Tutor.
+    if "lesson_notes" not in {r[1] for r in db.execute("PRAGMA table_info(courses)").fetchall()}:
+        db.execute("ALTER TABLE courses ADD COLUMN lesson_notes TEXT NOT NULL DEFAULT ''")
 
     # Create the first administrator from environment variables. No demo student is created.
     admin_email = os.environ.get("ADMIN_EMAIL", "admin@adaptivelearn.local").strip().lower()
@@ -358,6 +363,19 @@ def init_db():
         ON assessment_attempts(student_id, completed_at);
     CREATE INDEX IF NOT EXISTS idx_ai_logs_student_date
         ON ai_generation_logs(student_id, status, created_at);
+    CREATE TABLE IF NOT EXISTS tutor_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        course_id INTEGER NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+        style TEXT NOT NULL DEFAULT 'balanced',
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY(course_id) REFERENCES courses(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_tutor_messages_thread
+        ON tutor_messages(student_id, course_id, created_at);
     """)
     engagement.init_schema(db)
     db.commit()
@@ -1377,7 +1395,8 @@ def student_generate_assessment(course_id):
         difficulty = "adaptive"
     since = (datetime.now() - timedelta(days=1)).isoformat()
     used = db.execute("""SELECT COUNT(*) n FROM ai_generation_logs
-                         WHERE student_id=? AND admin_id IS NULL AND status<>'failed' AND created_at>=?""",
+                         WHERE student_id=? AND admin_id IS NULL AND status<>'failed' AND created_at>=?
+                           AND (prompt_context IS NULL OR prompt_context NOT LIKE '[TUTOR%')""",
                       (student_id, since)).fetchone()["n"]
     if used >= STUDENT_AI_DAILY_LIMIT:
         return jsonify({"ok": False, "message": f"You've reached today's limit of {STUDENT_AI_DAILY_LIMIT} AI quizzes. Retake an existing quiz or try again tomorrow."}), 429
@@ -1390,6 +1409,136 @@ def student_generate_assessment(course_id):
     except Exception:
         app.logger.exception("Unexpected error during student AI assessment generation")
         return jsonify({"ok": False, "message": "Unable to generate AI assessment right now. Please try again later."}), 500
+
+
+def generate_tutor_reply(context, history, user_message, style="balanced"):
+    """Wrapper around ai_engine.generate_tutor_reply for clean testing and model wiring."""
+    return ai_engine.generate_tutor_reply(
+        genai_module=genai,
+        sdk_available=GEMINI_SDK_AVAILABLE,
+        model_name=GEMINI_MODEL,
+        context=context,
+        history=history,
+        user_message=user_message,
+        style=style,
+    )
+
+
+def _tutor_usage_last_24h(db, student_id):
+    since = (datetime.now() - timedelta(days=1)).isoformat()
+    return db.execute(
+        """SELECT COUNT(*) n FROM ai_generation_logs
+           WHERE student_id=? AND admin_id IS NULL AND status<>'failed'
+             AND prompt_context LIKE '[TUTOR%' AND created_at>=?""",
+        (student_id, since),
+    ).fetchone()["n"]
+
+
+@app.route("/api/student/course/<int:course_id>/tutor", methods=["GET", "POST", "DELETE"])
+@login_required
+@role_required("student")
+def student_course_tutor(course_id):
+    """Course-aware conversational AI Tutor isolated per student and enrolled course."""
+    db = get_db()
+    student_id = session["user_id"]
+    course = db.execute("SELECT id, title, lesson_notes FROM courses WHERE id=?", (course_id,)).fetchone()
+    if not course:
+        return jsonify({"ok": False, "message": "Course not found."}), 404
+    enrolled = db.execute("SELECT 1 FROM enrollments WHERE student_id=? AND course_id=?", (student_id, course_id)).fetchone()
+    if not enrolled:
+        return jsonify({"ok": False, "message": "Enroll in this course first."}), 403
+
+    if request.method == "GET":
+        rows = db.execute(
+            """SELECT id, role, style, content, created_at FROM tutor_messages
+               WHERE student_id=? AND course_id=? ORDER BY id ASC LIMIT 50""",
+            (student_id, course_id),
+        ).fetchall()
+        used = _tutor_usage_last_24h(db, student_id)
+        return jsonify({
+            "ok": True,
+            "messages": [dict(r) for r in rows],
+            "remaining_today": max(0, STUDENT_TUTOR_DAILY_LIMIT - used),
+            "daily_limit": STUDENT_TUTOR_DAILY_LIMIT,
+            "has_lesson_notes": bool((course["lesson_notes"] or "").strip()),
+        })
+
+    if request.method == "DELETE":
+        db.execute("DELETE FROM tutor_messages WHERE student_id=? AND course_id=?", (student_id, course_id))
+        db.commit()
+        return jsonify({"ok": True})
+
+    data = request.get_json(silent=True) or {}
+    message = str(data.get("message", "")).strip()
+    if not message:
+        return jsonify({"ok": False, "message": "Please enter a question for the AI Tutor."}), 400
+    if len(message) > 2000:
+        return jsonify({"ok": False, "message": "Question is too long (maximum 2000 characters)."}), 400
+
+    style = str(data.get("style", "balanced")).strip().lower()
+    if style not in ai_engine.TUTOR_STYLES:
+        style = "balanced"
+
+    used = _tutor_usage_last_24h(db, student_id)
+    if used >= STUDENT_TUTOR_DAILY_LIMIT:
+        return jsonify({
+            "ok": False,
+            "message": f"You have reached today's AI Tutor limit of {STUDENT_TUTOR_DAILY_LIMIT} messages. Try again tomorrow.",
+        }), 429
+
+    history = [dict(r) for r in db.execute(
+        """SELECT role, content FROM tutor_messages
+           WHERE student_id=? AND course_id=? ORDER BY id DESC LIMIT 12""",
+        (student_id, course_id),
+    ).fetchall()][::-1]
+    context = ai_engine.build_tutor_context(db, student_id, course_id)
+
+    log_id = None
+    now = datetime.now().isoformat()
+    try:
+        cur = db.execute(
+            """INSERT INTO ai_generation_logs(admin_id,student_id,course_id,model,question_count,prompt_context,status,created_at)
+               VALUES(NULL,?,?,?,?,?,?,?)""",
+            (student_id, course_id, GEMINI_MODEL, 1, f"[TUTOR:{style}] {message[:500]}", "started", now),
+        )
+        log_id = cur.lastrowid
+        db.commit()
+
+        reply_text = generate_tutor_reply(context, history, message, style=style)
+
+        u_cur = db.execute(
+            """INSERT INTO tutor_messages(student_id,course_id,role,style,content,created_at)
+               VALUES(?,?,'user',?,?,?)""",
+            (student_id, course_id, style, message, now),
+        )
+        reply_time = datetime.now().isoformat()
+        a_cur = db.execute(
+            """INSERT INTO tutor_messages(student_id,course_id,role,style,content,created_at)
+               VALUES(?,?,'assistant',?,?,?)""",
+            (student_id, course_id, style, reply_text, reply_time),
+        )
+        db.execute("UPDATE ai_generation_logs SET status='success' WHERE id=?", (log_id,))
+        db.commit()
+        update_streak(student_id)
+        record_learning_action(student_id)
+
+        return jsonify({
+            "ok": True,
+            "user_message": {"id": u_cur.lastrowid, "role": "user", "style": style, "content": message, "created_at": now},
+            "assistant_message": {"id": a_cur.lastrowid, "role": "assistant", "style": style, "content": reply_text, "created_at": reply_time},
+            "remaining_today": max(0, STUDENT_TUTOR_DAILY_LIMIT - (used + 1)),
+        })
+    except (ValueError, RuntimeError) as exc:
+        if log_id:
+            db.execute("UPDATE ai_generation_logs SET status='failed',error_message=? WHERE id=?", (str(exc)[:1000], log_id))
+            db.commit()
+        return jsonify({"ok": False, "message": str(exc)}), 500
+    except Exception as exc:
+        if log_id:
+            db.execute("UPDATE ai_generation_logs SET status='failed',error_message=? WHERE id=?", (str(exc)[:1000], log_id))
+            db.commit()
+        app.logger.exception("Unexpected AI Tutor error")
+        return jsonify({"ok": False, "message": "AI Tutor is temporarily unavailable. Please try again later."}), 500
 
 
 @app.route("/student/assessments/<int:course_id>")
@@ -1621,7 +1770,8 @@ def parse_course_form(form):
         if not re.match(r"^(https?://|/static/)", video_url, re.I):
             return None, "Video URL must start with http://, https:// or /static/."
     return (title, description, form.get("category", "General").strip() or "General", level,
-            form.get("career_target", "").strip(), video_url, int(form.get("published") == "1")), None
+            form.get("career_target", "").strip(), video_url, int(form.get("published") == "1"),
+            form.get("lesson_notes", "").strip()), None
 
 
 @app.route("/admin/course/new", methods=["GET","POST"])
@@ -1632,8 +1782,8 @@ def admin_course_new():
         values, error = parse_course_form(request.form)
         if error:
             flash(error, "danger"); return render_template("course_form.html", course=None)
-        db = get_db(); cur = db.execute("""INSERT INTO courses(title,description,category,level,career_target,video_url,published,created_at)
-          VALUES(?,?,?,?,?,?,?,?)""", values + (datetime.now().isoformat(),)); db.commit(); flash("Course created.","success"); return redirect(url_for("admin_course_edit",course_id=cur.lastrowid))
+        db = get_db(); cur = db.execute("""INSERT INTO courses(title,description,category,level,career_target,video_url,published,lesson_notes,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?)""", values + (datetime.now().isoformat(),)); db.commit(); flash("Course created.","success"); return redirect(url_for("admin_course_edit",course_id=cur.lastrowid))
     return render_template("course_form.html", course=None)
 
 
@@ -1647,7 +1797,7 @@ def admin_course_edit(course_id):
         values, error = parse_course_form(request.form)
         if error:
             flash(error, "danger"); return redirect(url_for("admin_course_edit", course_id=course_id))
-        db.execute("UPDATE courses SET title=?,description=?,category=?,level=?,career_target=?,video_url=?,published=? WHERE id=?", values + (course_id,)); db.commit(); flash("Course updated.","success"); return redirect(url_for("admin_course_edit",course_id=course_id))
+        db.execute("UPDATE courses SET title=?,description=?,category=?,level=?,career_target=?,video_url=?,published=?,lesson_notes=? WHERE id=?", values + (course_id,)); db.commit(); flash("Course updated.","success"); return redirect(url_for("admin_course_edit",course_id=course_id))
     checkpoints=db.execute("SELECT * FROM checkpoints WHERE course_id=? ORDER BY timestamp_seconds",(course_id,)).fetchall(); assessments=db.execute("SELECT * FROM assessments WHERE course_id=? ORDER BY created_at DESC",(course_id,)).fetchall()
     return render_template("course_form.html",course=course,checkpoints=checkpoints,assessments=assessments)
 
