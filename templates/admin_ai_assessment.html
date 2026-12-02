@@ -12,7 +12,7 @@
   <div class="col-lg-5">
     <div class="chart-card p-4">
       <h4 class="mb-1">Assessment configuration</h4>
-      <p class="muted small mb-4">Generate 5–20 questions using Gemini AI.</p>
+      <p class="muted small mb-4">Generate 5–30 questions using Gemini AI.</p>
       <form method="post">
         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
         <label class="form-label fw-semibold">Course</label>
@@ -24,13 +24,13 @@
         <input name="topic" class="form-control mb-3" value="{{selected_topic or ''}}" placeholder="e.g. Python functions">
         <label class="form-label fw-semibold">Difficulty</label>
         <select name="difficulty" class="form-select mb-3">
-          <option value="adaptive">Adaptive / Mixed</option>
-          <option value="beginner">Beginner</option>
-          <option value="intermediate">Intermediate</option>
-          <option value="advanced">Advanced</option>
+          <option value="adaptive" {% if difficulty=='adaptive' %}selected{% endif %}>Adaptive / Mixed</option>
+          <option value="beginner" {% if difficulty=='beginner' %}selected{% endif %}>Beginner</option>
+          <option value="intermediate" {% if difficulty=='intermediate' %}selected{% endif %}>Intermediate</option>
+          <option value="advanced" {% if difficulty=='advanced' %}selected{% endif %}>Advanced</option>
         </select>
         <label class="form-label fw-semibold">Questions</label>
-        <input name="question_count" type="number" min="5" max="20" value="10" class="form-control mb-4">
+        <input name="question_count" type="number" min="5" max="30" value="10" class="form-control mb-4">
         <button class="btn btn-gradient w-100 py-3"><i class="bi bi-stars me-2"></i>Generate Assessment</button>
       </form>
     </div>

@@ -31,6 +31,7 @@ export default function LearnRoom({ payload }) {
   const reportedProgressRef = useRef(Number(course.progress || 0));
   const passedIdsRef = useRef(passedIds);
   const activeIdRef = useRef(null);
+  const restoredResumeRef = useRef(false);
 
   useEffect(() => {
     passedIdsRef.current = passedIds;
@@ -127,6 +128,23 @@ export default function LearnRoom({ payload }) {
     enforceGate();
   };
 
+  const handleLoadedMetadata = () => {
+    if (restoredResumeRef.current) return;
+    restoredResumeRef.current = true;
+    const video = videoRef.current;
+    const lastWatched = Number(course.last_watched || 0);
+    if (!video || !video.duration || lastWatched <= 1) return;
+    let resumeAt = Math.min(lastWatched, Math.max(0, video.duration - 1));
+    const gate = nextGate();
+    if (gate && resumeAt >= gate.timestamp_seconds) {
+      resumeAt = Math.max(0, gate.timestamp_seconds - 0.5);
+    }
+    if (resumeAt > 0) {
+      video.currentTime = resumeAt;
+      lastTimeRef.current = resumeAt;
+    }
+  };
+
   const handlePlay = () => {
     if (activeIdRef.current !== null && videoRef.current) {
       videoRef.current.pause();
@@ -217,6 +235,7 @@ export default function LearnRoom({ payload }) {
             controls
             preload="metadata"
             data-course-id={course.id}
+            onLoadedMetadata={handleLoadedMetadata}
             onTimeUpdate={handleTimeUpdate}
             onSeeked={handleSeeked}
             onPlay={handlePlay}
