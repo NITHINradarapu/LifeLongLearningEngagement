@@ -332,15 +332,24 @@ def init_db():
     if "created_at" not in cols:
         db.execute("ALTER TABLE users ADD COLUMN created_at TEXT")
         db.execute("UPDATE users SET created_at=? WHERE created_at IS NULL", (datetime.now().isoformat(),))
+    if "learning_interests" not in cols:
+        db.execute("ALTER TABLE users ADD COLUMN learning_interests TEXT NOT NULL DEFAULT ''")
+    if "preferred_level" not in cols:
+        db.execute("ALTER TABLE users ADD COLUMN preferred_level TEXT NOT NULL DEFAULT ''")
     # Learner-generated assessments are private to that learner (NULL = course-wide, admin-created).
     if "created_for" not in {r[1] for r in db.execute("PRAGMA table_info(assessments)").fetchall()}:
         db.execute("ALTER TABLE assessments ADD COLUMN created_for INTEGER REFERENCES users(id) ON DELETE CASCADE")
     # Daily goals track real watch time in seconds; completed_minutes is derived from it.
     if "completed_seconds" not in {r[1] for r in db.execute("PRAGMA table_info(daily_learning_goals)").fetchall()}:
         db.execute("ALTER TABLE daily_learning_goals ADD COLUMN completed_seconds REAL NOT NULL DEFAULT 0")
-    # Instructor-authored lesson notes / supporting material for the AI Tutor.
-    if "lesson_notes" not in {r[1] for r in db.execute("PRAGMA table_info(courses)").fetchall()}:
+    # Instructor-authored lesson notes, covered skills, and optional prerequisite course.
+    course_cols = {r[1] for r in db.execute("PRAGMA table_info(courses)").fetchall()}
+    if "lesson_notes" not in course_cols:
         db.execute("ALTER TABLE courses ADD COLUMN lesson_notes TEXT NOT NULL DEFAULT ''")
+    if "skills_covered" not in course_cols:
+        db.execute("ALTER TABLE courses ADD COLUMN skills_covered TEXT NOT NULL DEFAULT ''")
+    if "prerequisite_course_id" not in course_cols:
+        db.execute("ALTER TABLE courses ADD COLUMN prerequisite_course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL")
 
     # Create the first administrator from environment variables. No demo student is created.
     admin_email = os.environ.get("ADMIN_EMAIL", "admin@adaptivelearn.local").strip().lower()
@@ -1090,16 +1099,49 @@ def admin_notifications_clear():
 @login_required
 @role_required("student")
 def student_learning_path():
+    db = get_db()
     student_id = session["user_id"]
     goal = sync_daily_goal(student_id)
     recommendations = build_personalized_recommendations(student_id, 12)
-    adaptive_summary = adaptive_engine.analyze_learner_performance(get_db(), student_id)
+    adaptive_summary = adaptive_engine.analyze_learner_performance(db, student_id)
+    skill_gaps = adaptive_engine.analyze_skill_gaps(db, student_id)
+    roadmap = adaptive_engine.build_career_roadmap(db, student_id)
     return render_template(
         "learning_path.html",
         user=current_user(), goal=goal, recommendations=recommendations,
         adaptive_summary=adaptive_summary,
+        skill_gaps=skill_gaps, roadmap=roadmap,
         gamification=get_gamification_summary(student_id)
     )
+
+
+@app.route("/student/profile", methods=["GET", "POST"])
+@login_required
+@role_required("student")
+def student_profile():
+    db = get_db()
+    user = current_user()
+    skill_gaps = adaptive_engine.analyze_skill_gaps(db, user["id"])
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        career_goal = request.form.get("career_goal", "").strip()[:160]
+        learning_interests = request.form.get("learning_interests", "").strip()[:300]
+        preferred_level = request.form.get("preferred_level", "").strip().lower()
+        if len(name) < 2:
+            flash("Please enter your full name (at least 2 characters).", "danger")
+            return render_template("student_profile.html", user=user, skill_gaps=skill_gaps), 400
+        if preferred_level and preferred_level not in LEVELS:
+            flash("Choose a valid preferred learning level.", "danger")
+            return render_template("student_profile.html", user=user, skill_gaps=skill_gaps), 400
+        db.execute(
+            """UPDATE users SET name=?, career_goal=?, learning_interests=?, preferred_level=?
+               WHERE id=?""",
+            (name, career_goal, learning_interests, preferred_level, user["id"]),
+        )
+        db.commit()
+        flash("Learning profile and career preferences updated.", "success")
+        return redirect(url_for("student_profile"))
+    return render_template("student_profile.html", user=user, skill_gaps=skill_gaps)
 
 
 
@@ -1764,7 +1806,20 @@ def admin_dashboard():
                            risk_summary=risk_summary)
 
 
-def parse_course_form(form):
+def _has_prerequisite_cycle(db, course_id: int, prereq_id: int) -> bool:
+    """Detect whether setting course_id.prerequisite_course_id = prereq_id creates a cycle."""
+    visited = {course_id}
+    curr = prereq_id
+    while curr:
+        if curr in visited:
+            return True
+        visited.add(curr)
+        row = db.execute("SELECT prerequisite_course_id FROM courses WHERE id=?", (curr,)).fetchone()
+        curr = row["prerequisite_course_id"] if row else None
+    return False
+
+
+def parse_course_form(form, db=None, course_id=None):
     """Validate the course form. Returns (values_tuple, error_message)."""
     title = form.get("title", "").strip()
     description = form.get("description", "").strip()
@@ -1781,22 +1836,37 @@ def parse_course_form(form):
             video_url = "/" + video_url
         if not re.match(r"^(https?://|/static/)", video_url, re.I):
             return None, "Video URL must start with http://, https:// or /static/."
+    skills_covered = form.get("skills_covered", "").strip()
+    raw_prereq = (form.get("prerequisite_course_id") or "").strip()
+    prereq_id = None
+    if raw_prereq:
+        try:
+            prereq_id = int(raw_prereq)
+        except ValueError:
+            return None, "Invalid prerequisite course selection."
+        if db is not None:
+            if not db.execute("SELECT 1 FROM courses WHERE id=?", (prereq_id,)).fetchone():
+                return None, "Selected prerequisite course does not exist."
+            if course_id is not None and _has_prerequisite_cycle(db, course_id, prereq_id):
+                return None, "Prerequisite selection would create a circular dependency."
     return (title, description, form.get("category", "General").strip() or "General", level,
             form.get("career_target", "").strip(), video_url, int(form.get("published") == "1"),
-            form.get("lesson_notes", "").strip()), None
+            form.get("lesson_notes", "").strip(), skills_covered, prereq_id), None
 
 
 @app.route("/admin/course/new", methods=["GET","POST"])
 @login_required
 @role_required("admin")
 def admin_course_new():
+    db = get_db()
+    all_courses = db.execute("SELECT id, title, level FROM courses ORDER BY title COLLATE NOCASE").fetchall()
     if request.method == "POST":
-        values, error = parse_course_form(request.form)
+        values, error = parse_course_form(request.form, db=db)
         if error:
-            flash(error, "danger"); return render_template("course_form.html", course=None)
-        db = get_db(); cur = db.execute("""INSERT INTO courses(title,description,category,level,career_target,video_url,published,lesson_notes,created_at)
-          VALUES(?,?,?,?,?,?,?,?,?)""", values + (datetime.now().isoformat(),)); db.commit(); flash("Course created.","success"); return redirect(url_for("admin_course_edit",course_id=cur.lastrowid))
-    return render_template("course_form.html", course=None)
+            flash(error, "danger"); return render_template("course_form.html", course=None, all_courses=all_courses)
+        cur = db.execute("""INSERT INTO courses(title,description,category,level,career_target,video_url,published,lesson_notes,skills_covered,prerequisite_course_id,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?)""", values + (datetime.now().isoformat(),)); db.commit(); flash("Course created.","success"); return redirect(url_for("admin_course_edit",course_id=cur.lastrowid))
+    return render_template("course_form.html", course=None, all_courses=all_courses)
 
 
 @app.route("/admin/course/<int:course_id>/edit", methods=["GET","POST"])
@@ -1806,12 +1876,13 @@ def admin_course_edit(course_id):
     db=get_db(); course=db.execute("SELECT * FROM courses WHERE id=?",(course_id,)).fetchone()
     if not course: flash("Course not found.","danger"); return redirect(url_for("admin_dashboard"))
     if request.method=="POST":
-        values, error = parse_course_form(request.form)
+        values, error = parse_course_form(request.form, db=db, course_id=course_id)
         if error:
             flash(error, "danger"); return redirect(url_for("admin_course_edit", course_id=course_id))
-        db.execute("UPDATE courses SET title=?,description=?,category=?,level=?,career_target=?,video_url=?,published=?,lesson_notes=? WHERE id=?", values + (course_id,)); db.commit(); flash("Course updated.","success"); return redirect(url_for("admin_course_edit",course_id=course_id))
+        db.execute("UPDATE courses SET title=?,description=?,category=?,level=?,career_target=?,video_url=?,published=?,lesson_notes=?,skills_covered=?,prerequisite_course_id=? WHERE id=?", values + (course_id,)); db.commit(); flash("Course updated.","success"); return redirect(url_for("admin_course_edit",course_id=course_id))
     checkpoints=db.execute("SELECT * FROM checkpoints WHERE course_id=? ORDER BY timestamp_seconds",(course_id,)).fetchall(); assessments=db.execute("SELECT * FROM assessments WHERE course_id=? ORDER BY created_at DESC",(course_id,)).fetchall()
-    return render_template("course_form.html",course=course,checkpoints=checkpoints,assessments=assessments)
+    all_courses=db.execute("SELECT id, title, level FROM courses WHERE id<>? ORDER BY title COLLATE NOCASE",(course_id,)).fetchall()
+    return render_template("course_form.html",course=course,checkpoints=checkpoints,assessments=assessments,all_courses=all_courses)
 
 
 @app.route("/admin/course/<int:course_id>/delete",methods=["POST"])

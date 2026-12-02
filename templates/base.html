@@ -36,6 +36,7 @@
   <a class="side-link {{'active' if request.endpoint=='course_catalog'}}" href="{{url_for('course_catalog')}}"><i class="bi bi-collection-play-fill"></i> Explore Courses</a>
   <a class="side-link {{'active' if request.endpoint=='analytics'}}" href="{{url_for('analytics')}}"><i class="bi bi-bar-chart-fill"></i> Learning Analytics</a>
   <a class="side-link {{'active' if request.endpoint=='contact_admin'}}" href="{{url_for('contact_admin')}}"><i class="bi bi-chat-dots-fill"></i> Contact Administrator</a>
+  <a class="side-link {{'active' if request.endpoint=='student_profile'}}" href="{{url_for('student_profile')}}"><i class="bi bi-person-gear"></i> Profile &amp; Goals</a>
   <a class="side-link" href="{{url_for('student_dashboard')}}#achievements"><i class="bi bi-trophy-fill"></i> Achievements</a>
   {% else %}
   <a class="side-link {{'active' if request.endpoint=='admin_dashboard'}}" href="{{url_for('admin_dashboard')}}"><i class="bi bi-speedometer2"></i> Overview</a>
