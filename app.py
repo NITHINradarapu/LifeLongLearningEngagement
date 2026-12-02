@@ -350,6 +350,14 @@ def init_db():
         db.execute("ALTER TABLE courses ADD COLUMN skills_covered TEXT NOT NULL DEFAULT ''")
     if "prerequisite_course_id" not in course_cols:
         db.execute("ALTER TABLE courses ADD COLUMN prerequisite_course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL")
+    if "captions_url" not in course_cols:
+        db.execute("ALTER TABLE courses ADD COLUMN captions_url TEXT NOT NULL DEFAULT ''")
+    if "transcript" not in course_cols:
+        db.execute("ALTER TABLE courses ADD COLUMN transcript TEXT NOT NULL DEFAULT ''")
+    if "time_limit_seconds" not in {r[1] for r in db.execute("PRAGMA table_info(checkpoints)").fetchall()}:
+        db.execute("ALTER TABLE checkpoints ADD COLUMN time_limit_seconds INTEGER NOT NULL DEFAULT 30")
+    if "response_ms" not in {r[1] for r in db.execute("PRAGMA table_info(checkpoint_attempts)").fetchall()}:
+        db.execute("ALTER TABLE checkpoint_attempts ADD COLUMN response_ms INTEGER")
 
     # Create the first administrator from environment variables. No demo student is created.
     admin_email = os.environ.get("ADMIN_EMAIL", "admin@adaptivelearn.local").strip().lower()
@@ -1243,6 +1251,18 @@ def enroll(course_id):
     return redirect(url_for("student_dashboard"))
 
 
+def extract_youtube_id(url: str) -> str | None:
+    """Return the 11-character YouTube video ID if url points to YouTube, else None."""
+    if not url:
+        return None
+    m = re.search(
+        r"(?:youtube\.com/(?:watch\?v=|embed/|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})",
+        str(url).strip(),
+        re.I,
+    )
+    return m.group(1) if m else None
+
+
 @app.route("/student/course/<int:course_id>")
 @login_required
 @role_required("student")
@@ -1261,8 +1281,9 @@ def learn_course(course_id):
     assessments = db.execute(f"""SELECT * FROM assessments WHERE course_id=? AND status='published'
                                 AND {visible_assessment_sql()} ORDER BY created_at DESC""",
                              (course_id, session["user_id"])).fetchall()
+    youtube_id = extract_youtube_id(enrollment["video_url"] or "")
     return render_template("learn.html", course=enrollment, checkpoints=checkpoints, attempts=attempts,
-                           passed_ids=passed_ids, assessments=assessments)
+                           passed_ids=passed_ids, assessments=assessments, youtube_id=youtube_id)
 
 
 @app.route("/api/checkpoint", methods=["POST"])
@@ -1270,6 +1291,11 @@ def learn_course(course_id):
 @role_required("student")
 def checkpoint():
     data = request.get_json(silent=True) or {}; checkpoint_id = data.get("checkpoint_id"); answer = str(data.get("answer", "")).upper()
+    try:
+        raw_ms = data.get("response_ms")
+        response_ms = max(0, min(600000, int(raw_ms))) if raw_ms is not None else None
+    except (TypeError, ValueError):
+        response_ms = None
     db = get_db(); cp = db.execute("SELECT * FROM checkpoints WHERE id=?", (checkpoint_id,)).fetchone()
     if not cp: return jsonify({"ok": False, "message": "Checkpoint not found."}), 404
     student_id = session["user_id"]
@@ -1282,10 +1308,11 @@ def checkpoint():
     # Only the first correct answer counts as "newly passed"; wrong answers can be retried.
     newly_passed = correct and not already_passed
     if existing is None:
-        db.execute("INSERT INTO checkpoint_attempts(student_id,checkpoint_id,correct,attempted_at) VALUES(?,?,?,?)",
-                   (student_id, cp["id"], int(correct), now))
+        db.execute("INSERT INTO checkpoint_attempts(student_id,checkpoint_id,correct,attempted_at,response_ms) VALUES(?,?,?,?,?)",
+                   (student_id, cp["id"], int(correct), now, response_ms))
     elif newly_passed:
-        db.execute("UPDATE checkpoint_attempts SET correct=1, attempted_at=? WHERE id=?", (now, existing["id"]))
+        db.execute("UPDATE checkpoint_attempts SET correct=1, attempted_at=?, response_ms=COALESCE(?, response_ms) WHERE id=?",
+                   (now, response_ms, existing["id"]))
     if newly_passed:
         # Gamification + automated attendance: a verified checkpoint is both
         # a learning event and the attendance trigger. Points are awarded once per checkpoint.
@@ -1836,6 +1863,13 @@ def parse_course_form(form, db=None, course_id=None):
             video_url = "/" + video_url
         if not re.match(r"^(https?://|/static/)", video_url, re.I):
             return None, "Video URL must start with http://, https:// or /static/."
+    captions_url = form.get("captions_url", "").strip()
+    if captions_url:
+        if captions_url.startswith("static/"):
+            captions_url = "/" + captions_url
+        if not re.match(r"^(https?://|/static/)", captions_url, re.I):
+            return None, "Captions URL must start with http://, https:// or /static/."
+    transcript = form.get("transcript", "").strip()
     skills_covered = form.get("skills_covered", "").strip()
     raw_prereq = (form.get("prerequisite_course_id") or "").strip()
     prereq_id = None
@@ -1851,7 +1885,7 @@ def parse_course_form(form, db=None, course_id=None):
                 return None, "Prerequisite selection would create a circular dependency."
     return (title, description, form.get("category", "General").strip() or "General", level,
             form.get("career_target", "").strip(), video_url, int(form.get("published") == "1"),
-            form.get("lesson_notes", "").strip(), skills_covered, prereq_id), None
+            form.get("lesson_notes", "").strip(), skills_covered, prereq_id, captions_url, transcript), None
 
 
 @app.route("/admin/course/new", methods=["GET","POST"])
@@ -1864,8 +1898,8 @@ def admin_course_new():
         values, error = parse_course_form(request.form, db=db)
         if error:
             flash(error, "danger"); return render_template("course_form.html", course=None, all_courses=all_courses)
-        cur = db.execute("""INSERT INTO courses(title,description,category,level,career_target,video_url,published,lesson_notes,skills_covered,prerequisite_course_id,created_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?)""", values + (datetime.now().isoformat(),)); db.commit(); flash("Course created.","success"); return redirect(url_for("admin_course_edit",course_id=cur.lastrowid))
+        cur = db.execute("""INSERT INTO courses(title,description,category,level,career_target,video_url,published,lesson_notes,skills_covered,prerequisite_course_id,captions_url,transcript,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", values + (datetime.now().isoformat(),)); db.commit(); flash("Course created.","success"); return redirect(url_for("admin_course_edit",course_id=cur.lastrowid))
     return render_template("course_form.html", course=None, all_courses=all_courses)
 
 
@@ -1879,7 +1913,7 @@ def admin_course_edit(course_id):
         values, error = parse_course_form(request.form, db=db, course_id=course_id)
         if error:
             flash(error, "danger"); return redirect(url_for("admin_course_edit", course_id=course_id))
-        db.execute("UPDATE courses SET title=?,description=?,category=?,level=?,career_target=?,video_url=?,published=?,lesson_notes=?,skills_covered=?,prerequisite_course_id=? WHERE id=?", values + (course_id,)); db.commit(); flash("Course updated.","success"); return redirect(url_for("admin_course_edit",course_id=course_id))
+        db.execute("UPDATE courses SET title=?,description=?,category=?,level=?,career_target=?,video_url=?,published=?,lesson_notes=?,skills_covered=?,prerequisite_course_id=?,captions_url=?,transcript=? WHERE id=?", values + (course_id,)); db.commit(); flash("Course updated.","success"); return redirect(url_for("admin_course_edit",course_id=course_id))
     checkpoints=db.execute("SELECT * FROM checkpoints WHERE course_id=? ORDER BY timestamp_seconds",(course_id,)).fetchall(); assessments=db.execute("SELECT * FROM assessments WHERE course_id=? ORDER BY created_at DESC",(course_id,)).fetchall()
     all_courses=db.execute("SELECT id, title, level FROM courses WHERE id<>? ORDER BY title COLLATE NOCASE",(course_id,)).fetchall()
     return render_template("course_form.html",course=course,checkpoints=checkpoints,assessments=assessments,all_courses=all_courses)
@@ -1906,6 +1940,11 @@ def admin_checkpoint_add(course_id):
         ts = float(f.get("timestamp_seconds", ""))
     except ValueError:
         ts = -1
+    raw_limit = (f.get("time_limit_seconds") or "30").strip()
+    try:
+        time_limit = max(0, min(300, int(raw_limit)))
+    except ValueError:
+        time_limit = 30
     if ts < 0:
         flash("Checkpoint time must be a number of seconds (0 or more).","danger")
     elif not all(fields):
@@ -1913,7 +1952,7 @@ def admin_checkpoint_add(course_id):
     elif correct not in {"A","B","C","D"}:
         flash("Choose the correct option (A, B, C or D).","danger")
     else:
-        db.execute("INSERT INTO checkpoints(course_id,timestamp_seconds,question,option_a,option_b,option_c,option_d,correct_option) VALUES(?,?,?,?,?,?,?,?)",(course_id,ts,*fields,correct)); db.commit(); flash("Checkpoint added.","success")
+        db.execute("INSERT INTO checkpoints(course_id,timestamp_seconds,question,option_a,option_b,option_c,option_d,correct_option,time_limit_seconds) VALUES(?,?,?,?,?,?,?,?,?)",(course_id,ts,*fields,correct,time_limit)); db.commit(); flash("Checkpoint added.","success")
     return redirect(url_for("admin_course_edit",course_id=course_id))
 
 
