@@ -23,6 +23,7 @@ import engagement
 import ai_engine
 import adaptive_engine
 import spaced_repetition
+import i18n
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.path.join(BASE_DIR, "learninglearning.db")
@@ -336,6 +337,8 @@ def init_db():
         db.execute("ALTER TABLE users ADD COLUMN learning_interests TEXT NOT NULL DEFAULT ''")
     if "preferred_level" not in cols:
         db.execute("ALTER TABLE users ADD COLUMN preferred_level TEXT NOT NULL DEFAULT ''")
+    if "preferences_json" not in cols:
+        db.execute("ALTER TABLE users ADD COLUMN preferences_json TEXT NOT NULL DEFAULT '{}'")
     # Learner-generated assessments are private to that learner (NULL = course-wide, admin-created).
     if "created_for" not in {r[1] for r in db.execute("PRAGMA table_info(assessments)").fetchall()}:
         db.execute("ALTER TABLE assessments ADD COLUMN created_for INTEGER REFERENCES users(id) ON DELETE CASCADE")
@@ -539,9 +542,54 @@ def current_user():
     return user
 
 
+DEFAULT_USER_PREFERENCES = {
+    "font_scale": "normal",
+    "high_contrast": False,
+    "reduced_motion": False,
+    "lang": "en",
+}
+
+
+def normalize_user_preferences(raw_prefs):
+    base = dict(DEFAULT_USER_PREFERENCES)
+    if not isinstance(raw_prefs, dict):
+        return base
+    fs = str(raw_prefs.get("font_scale", "normal")).strip().lower()
+    if fs in {"normal", "large", "xlarge"}:
+        base["font_scale"] = fs
+    base["high_contrast"] = bool(raw_prefs.get("high_contrast", False))
+    base["reduced_motion"] = bool(raw_prefs.get("reduced_motion", False))
+    base["lang"] = i18n.normalize_lang(raw_prefs.get("lang", "en"))
+    return base
+
+
+def get_user_preferences(user=None):
+    merged = dict(DEFAULT_USER_PREFERENCES)
+    if user is not None:
+        try:
+            raw = user["preferences_json"] if "preferences_json" in user.keys() else "{}"
+            stored = json.loads(raw or "{}")
+            merged.update(normalize_user_preferences(stored))
+        except (TypeError, ValueError):
+            pass
+    sess_prefs = session.get("ui_preferences")
+    if isinstance(sess_prefs, dict):
+        merged.update(normalize_user_preferences({**merged, **sess_prefs}))
+    return merged
+
+
 @app.context_processor
 def inject_globals():
-    return {"current_user": current_user()}
+    user = current_user()
+    prefs = get_user_preferences(user)
+    lang = prefs["lang"]
+    return {
+        "current_user": user,
+        "prefs": prefs,
+        "lang": lang,
+        "supported_langs": i18n.SUPPORTED_LANGUAGES,
+        "t": lambda key, default=None: i18n.translate(lang, key, default),
+    }
 
 
 def record_learning_action(user_id):
@@ -1150,6 +1198,38 @@ def student_profile():
         flash("Learning profile and career preferences updated.", "success")
         return redirect(url_for("student_profile"))
     return render_template("student_profile.html", user=user, skill_gaps=skill_gaps)
+
+
+@app.route("/api/preferences", methods=["POST"])
+def api_preferences():
+    data = request.get_json(silent=True) or {}
+    user = current_user()
+    current = get_user_preferences(user)
+    if "font_scale" in data:
+        fs = str(data["font_scale"]).strip().lower()
+        if fs not in {"normal", "large", "xlarge"}:
+            return jsonify({"error": "Invalid font_scale value."}), 400
+        current["font_scale"] = fs
+    if "high_contrast" in data:
+        current["high_contrast"] = bool(data["high_contrast"])
+    if "reduced_motion" in data:
+        current["reduced_motion"] = bool(data["reduced_motion"])
+    if "lang" in data:
+        lang_code = str(data["lang"]).strip().lower()
+        if lang_code not in i18n.SUPPORTED_LANGUAGES:
+            return jsonify({"error": "Unsupported language."}), 400
+        current["lang"] = lang_code
+
+    normalized = normalize_user_preferences(current)
+    session["ui_preferences"] = normalized
+    if user is not None:
+        db = get_db()
+        db.execute(
+            "UPDATE users SET preferences_json=? WHERE id=?",
+            (json.dumps(normalized), user["id"]),
+        )
+        db.commit()
+    return jsonify({"ok": True, "preferences": normalized})
 
 
 

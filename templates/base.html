@@ -1,6 +1,6 @@
 
 <!doctype html>
-<html lang="en">
+<html lang="{{ lang }}" class="pref-font-{{ prefs.font_scale }}{% if prefs.high_contrast %} pref-contrast{% endif %}{% if prefs.reduced_motion %} pref-reduced-motion{% endif %}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -15,6 +15,7 @@
 <link href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet">
 </head>
 <body>
+<a class="skip-link" href="#mainContent">{{ t('skip_to_content') }}</a>
 {# ── Global CSRF macro — call {{ csrf_field() }} inside every <form> ────── #}
 {% macro csrf_field() %}<input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">{% endmacro %}
 <div class="app-shell">
@@ -28,29 +29,31 @@
     <div class="avatar">{{ current_user['name'][0]|upper }}</div>
     <div><strong>{{ current_user['name'] }}</strong><small>{{ current_user['skill_level']|capitalize }} Learner</small></div>
   </div>
-  <div class="nav-label">Workspace</div>
+  <nav aria-label="Workspace navigation">
+  <div class="nav-label">{{ t('nav_workspace') }}</div>
   {% if current_user['role']=='student' %}
-  <a class="side-link {{'active' if request.endpoint=='student_dashboard'}}" href="{{url_for('student_dashboard')}}"><i class="bi bi-grid-1x2-fill"></i> Dashboard</a>
-  <a class="side-link {{'active' if request.endpoint=='student_learning_path'}}" href="{{url_for('student_learning_path')}}"><i class="bi bi-signpost-split-fill"></i> Learning Path</a>
-  <a class="side-link {{'active' if request.endpoint=='student_reviews'}}" href="{{url_for('student_reviews')}}"><i class="bi bi-arrow-repeat"></i> Revision (SM-2)</a>
-  <a class="side-link {{'active' if request.endpoint=='course_catalog'}}" href="{{url_for('course_catalog')}}"><i class="bi bi-collection-play-fill"></i> Explore Courses</a>
-  <a class="side-link {{'active' if request.endpoint=='analytics'}}" href="{{url_for('analytics')}}"><i class="bi bi-bar-chart-fill"></i> Learning Analytics</a>
-  <a class="side-link {{'active' if request.endpoint=='contact_admin'}}" href="{{url_for('contact_admin')}}"><i class="bi bi-chat-dots-fill"></i> Contact Administrator</a>
-  <a class="side-link {{'active' if request.endpoint=='student_profile'}}" href="{{url_for('student_profile')}}"><i class="bi bi-person-gear"></i> Profile &amp; Goals</a>
-  <a class="side-link" href="{{url_for('student_dashboard')}}#achievements"><i class="bi bi-trophy-fill"></i> Achievements</a>
+  <a class="side-link {{'active' if request.endpoint=='student_dashboard'}}" href="{{url_for('student_dashboard')}}"><i class="bi bi-grid-1x2-fill" aria-hidden="true"></i> {{ t('nav_dashboard') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='student_learning_path'}}" href="{{url_for('student_learning_path')}}"><i class="bi bi-signpost-split-fill" aria-hidden="true"></i> {{ t('nav_learning_path') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='student_reviews'}}" href="{{url_for('student_reviews')}}"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> {{ t('nav_reviews') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='course_catalog'}}" href="{{url_for('course_catalog')}}"><i class="bi bi-collection-play-fill" aria-hidden="true"></i> {{ t('nav_courses') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='analytics'}}" href="{{url_for('analytics')}}"><i class="bi bi-bar-chart-fill" aria-hidden="true"></i> {{ t('nav_analytics') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='contact_admin'}}" href="{{url_for('contact_admin')}}"><i class="bi bi-chat-dots-fill" aria-hidden="true"></i> {{ t('nav_contact_admin') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='student_profile'}}" href="{{url_for('student_profile')}}"><i class="bi bi-person-gear" aria-hidden="true"></i> {{ t('nav_profile') }}</a>
+  <a class="side-link" href="{{url_for('student_dashboard')}}#achievements"><i class="bi bi-trophy-fill" aria-hidden="true"></i> {{ t('nav_achievements') }}</a>
   {% else %}
-  <a class="side-link {{'active' if request.endpoint=='admin_dashboard'}}" href="{{url_for('admin_dashboard')}}"><i class="bi bi-speedometer2"></i> Overview</a>
-  <a class="side-link" href="{{url_for('admin_course_new')}}"><i class="bi bi-plus-circle-fill"></i> Create Course</a>
-  <a class="side-link" href="{{url_for('admin_dashboard')}}"><i class="bi bi-collection-play-fill"></i> Course Management</a>
-  <a class="side-link {{'active' if request.endpoint=='admin_students'}}" href="{{url_for('admin_students')}}"><i class="bi bi-people-fill"></i> Students</a>
-  <a class="side-link {{'active' if request.endpoint=='admin_at_risk'}}" href="{{url_for('admin_at_risk')}}"><i class="bi bi-activity"></i> At-Risk Learners</a>
-  <a class="side-link {{'active' if request.endpoint=='admin_ai_assessment'}}" href="{{url_for('admin_ai_assessment')}}"><i class="bi bi-stars"></i> AI Assessments</a>
+  <a class="side-link {{'active' if request.endpoint=='admin_dashboard'}}" href="{{url_for('admin_dashboard')}}"><i class="bi bi-speedometer2" aria-hidden="true"></i> {{ t('nav_overview') }}</a>
+  <a class="side-link" href="{{url_for('admin_course_new')}}"><i class="bi bi-plus-circle-fill" aria-hidden="true"></i> {{ t('nav_create_course') }}</a>
+  <a class="side-link" href="{{url_for('admin_dashboard')}}"><i class="bi bi-collection-play-fill" aria-hidden="true"></i> {{ t('nav_course_mgmt') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='admin_students'}}" href="{{url_for('admin_students')}}"><i class="bi bi-people-fill" aria-hidden="true"></i> {{ t('nav_students') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='admin_at_risk'}}" href="{{url_for('admin_at_risk')}}"><i class="bi bi-activity" aria-hidden="true"></i> {{ t('nav_at_risk') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='admin_ai_assessment'}}" href="{{url_for('admin_ai_assessment')}}"><i class="bi bi-stars" aria-hidden="true"></i> {{ t('nav_ai_assessments') }}</a>
   {% endif %}
+  </nav>
   <div class="nav-spacer"></div>
-  <div class="side-tip"><i class="bi bi-lightbulb-fill"></i><div><strong>Learning tip</strong><small>Short, consistent sessions build stronger long-term retention.</small></div></div>
+  <div class="side-tip"><i class="bi bi-lightbulb-fill" aria-hidden="true"></i><div><strong>{{ t('learning_tip_title') }}</strong><small>{{ t('learning_tip_body') }}</small></div></div>
   <form method="post" action="{{url_for('logout')}}" class="mt-2">
     {{ csrf_field() }}
-    <button type="submit" class="side-link logout-link w-100 border-0 bg-transparent text-start"><i class="bi bi-box-arrow-left"></i> Sign out</button>
+    <button type="submit" class="side-link logout-link w-100 border-0 bg-transparent text-start"><i class="bi bi-box-arrow-left" aria-hidden="true"></i> {{ t('nav_sign_out') }}</button>
   </form>
 </aside>
 {% endif %}
@@ -58,21 +61,55 @@
 <div class="main-area {% if not current_user %}public-area{% endif %}">
 {% if current_user %}
 <header class="topbar">
-  <button class="mobile-menu" id="mobileMenu" aria-label="Toggle navigation"><i class="bi bi-list"></i></button>
+  <button class="mobile-menu" id="mobileMenu" type="button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false"><i class="bi bi-list" aria-hidden="true"></i></button>
   <div class="top-search position-relative">
-    <i class="bi bi-search"></i>
-    <input placeholder="Search courses, assessments, learners..." id="globalSearch" autocomplete="off" aria-label="Search learning space">
+    <i class="bi bi-search" aria-hidden="true"></i>
+    <input placeholder="{{ t('search_placeholder') }}" id="globalSearch" autocomplete="off" aria-label="{{ t('search_placeholder') }}">
     <div id="globalSearchResults" class="notification-panel" style="left:0;right:auto;top:46px;width:min(420px,85vw)" role="listbox"></div>
   </div>
   <div class="top-actions">
+    <div class="a11y-wrap position-relative">
+      <button class="icon-btn" id="a11yToggle" type="button" aria-label="{{ t('accessibility_title') }}" aria-expanded="false" aria-controls="a11yPanel" title="{{ t('accessibility_title') }}">
+        <i class="bi bi-universal-access" aria-hidden="true"></i>
+      </button>
+      <div class="notification-panel p-3" id="a11yPanel" role="dialog" aria-label="{{ t('accessibility_title') }}">
+        <div class="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom">
+          <strong class="small">{{ t('accessibility_title') }}</strong>
+        </div>
+        <div class="mb-2">
+          <label for="prefLangSelect" class="form-label small fw-semibold mb-1">{{ t('language_label') }}</label>
+          <select id="prefLangSelect" class="form-select form-select-sm">
+            {% for code, label in supported_langs.items() %}
+            <option value="{{ code }}" {{ 'selected' if lang == code else '' }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="mb-2">
+          <label for="prefFontSelect" class="form-label small fw-semibold mb-1">{{ t('font_size_label') }}</label>
+          <select id="prefFontSelect" class="form-select form-select-sm">
+            <option value="normal" {{ 'selected' if prefs.font_scale == 'normal' else '' }}>{{ t('font_normal') }}</option>
+            <option value="large" {{ 'selected' if prefs.font_scale == 'large' else '' }}>{{ t('font_large') }}</option>
+            <option value="xlarge" {{ 'selected' if prefs.font_scale == 'xlarge' else '' }}>{{ t('font_xlarge') }}</option>
+          </select>
+        </div>
+        <div class="form-check form-switch mb-1">
+          <input class="form-check-input" type="checkbox" id="prefHighContrast" {{ 'checked' if prefs.high_contrast else '' }}>
+          <label class="form-check-label small" for="prefHighContrast">{{ t('high_contrast_label') }}</label>
+        </div>
+        <div class="form-check form-switch">
+          <input class="form-check-input" type="checkbox" id="prefReducedMotion" {{ 'checked' if prefs.reduced_motion else '' }}>
+          <label class="form-check-label small" for="prefReducedMotion">{{ t('reduced_motion_label') }}</label>
+        </div>
+      </div>
+    </div>
     <div class="notification-wrap">
-      <button class="icon-btn notification-btn" id="notificationBell" type="button" aria-label="Notifications">
-        <i class="bi bi-bell"></i>{% if notification_count %}<span class="notification-dot">{{notification_count if notification_count < 100 else '99+'}}</span>{% endif %}
+      <button class="icon-btn notification-btn" id="notificationBell" type="button" aria-label="{{ t('notifications') }}">
+        <i class="bi bi-bell" aria-hidden="true"></i>{% if notification_count %}<span class="notification-dot">{{notification_count if notification_count < 100 else '99+'}}</span>{% endif %}
       </button>
       <div class="notification-panel" id="notificationPanel">
         <div class="notification-head">
-          <div><strong>Notifications</strong><small id="unreadCountText">{{notification_count}} unread</small></div>
-          <button type="button" class="btn btn-sm btn-link p-0" id="markAllRead">Mark all read</button>
+          <div><strong>{{ t('notifications') }}</strong><small id="unreadCountText">{{notification_count}} unread</small></div>
+          <button type="button" class="btn btn-sm btn-link p-0" id="markAllRead">{{ t('mark_all_read') }}</button>
         </div>
         <div class="notification-list">
         {% for n in notifications %}
@@ -84,7 +121,7 @@
             {% if not n['is_read'] %}<button class="notification-read" data-id="{{n['id']}}" title="Mark as read"><i class="bi bi-check2"></i></button>{% endif %}
           </div>
         {% else %}
-          <div class="notification-empty"><i class="bi bi-bell-slash"></i><p>No notifications yet.</p></div>
+          <div class="notification-empty"><i class="bi bi-bell-slash"></i><p>{{ t('no_notifications') }}</p></div>
         {% endfor %}
         </div>
       </div>
@@ -93,7 +130,7 @@
   </div>
 </header>
 {% endif %}
-<main class="page-content">
+<main id="mainContent" class="page-content" tabindex="-1">
 {% with messages = get_flashed_messages(with_categories=true) %}
 {% for category, message in messages %}
 <div class="toast-message {{category}}"><i class="bi bi-{{'check-circle-fill' if category=='success' else 'exclamation-triangle-fill'}}"></i>{{message}}</div>
@@ -108,7 +145,54 @@
 const _csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
 
 const menu=document.getElementById('mobileMenu'), side=document.getElementById('sidebar');
-if(menu) menu.onclick=()=>side.classList.toggle('open');
+if(menu && side){
+  menu.onclick=()=>{
+    const isOpen=side.classList.toggle('open');
+    menu.setAttribute('aria-expanded', String(isOpen));
+  };
+}
+const a11yBtn=document.getElementById('a11yToggle'), a11yPanel=document.getElementById('a11yPanel');
+if(a11yBtn && a11yPanel){
+  const savePrefs=async(patch, reloadAfter=false)=>{
+    try{
+      const res=await fetch('/api/preferences',{
+        method:'POST',
+        headers:{'Content-Type':'application/json','X-CSRF-Token':_csrfToken},
+        body:JSON.stringify(patch),
+      });
+      if(res.ok && reloadAfter) window.location.reload();
+    }catch(e){}
+  };
+  a11yBtn.addEventListener('click',e=>{
+    e.stopPropagation();
+    const show=a11yPanel.classList.toggle('show');
+    a11yBtn.setAttribute('aria-expanded', String(show));
+  });
+  document.addEventListener('click',e=>{
+    if(!e.target.closest('.a11y-wrap')){
+      a11yPanel.classList.remove('show');
+      a11yBtn.setAttribute('aria-expanded','false');
+    }
+  });
+  const langSel=document.getElementById('prefLangSelect');
+  const fontSel=document.getElementById('prefFontSelect');
+  const hcChk=document.getElementById('prefHighContrast');
+  const rmChk=document.getElementById('prefReducedMotion');
+  if(langSel) langSel.addEventListener('change',()=>savePrefs({lang:langSel.value}, true));
+  if(fontSel) fontSel.addEventListener('change',()=>{
+    document.documentElement.classList.remove('pref-font-normal','pref-font-large','pref-font-xlarge');
+    document.documentElement.classList.add('pref-font-'+fontSel.value);
+    savePrefs({font_scale:fontSel.value});
+  });
+  if(hcChk) hcChk.addEventListener('change',()=>{
+    document.documentElement.classList.toggle('pref-contrast', hcChk.checked);
+    savePrefs({high_contrast:hcChk.checked});
+  });
+  if(rmChk) rmChk.addEventListener('change',()=>{
+    document.documentElement.classList.toggle('pref-reduced-motion', rmChk.checked);
+    savePrefs({reduced_motion:rmChk.checked});
+  });
+}
 document.querySelectorAll('.toast-message').forEach(x=>setTimeout(()=>x.remove(),4000));
 
 function updateUnreadBadge(count) {
