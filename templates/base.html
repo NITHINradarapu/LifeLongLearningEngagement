@@ -47,6 +47,7 @@
   <a class="side-link {{'active' if request.endpoint=='admin_students'}}" href="{{url_for('admin_students')}}"><i class="bi bi-people-fill" aria-hidden="true"></i> {{ t('nav_students') }}</a>
   <a class="side-link {{'active' if request.endpoint=='admin_at_risk'}}" href="{{url_for('admin_at_risk')}}"><i class="bi bi-activity" aria-hidden="true"></i> {{ t('nav_at_risk') }}</a>
   <a class="side-link {{'active' if request.endpoint=='admin_ai_assessment'}}" href="{{url_for('admin_ai_assessment')}}"><i class="bi bi-stars" aria-hidden="true"></i> {{ t('nav_ai_assessments') }}</a>
+  <a class="side-link {{'active' if request.endpoint=='admin_ai_observability'}}" href="{{url_for('admin_ai_observability')}}"><i class="bi bi-cpu" aria-hidden="true"></i> {{ t('nav_ai_observability') }}</a>
   {% endif %}
   </nav>
   <div class="nav-spacer"></div>

@@ -57,7 +57,9 @@
       "strength_level": {{ t['strength_level']|tojson }}
     }{{ "," if not loop.last }}
     {% endfor %}
-  ]
+  ],
+  "review_summary": {{ review_summary|default({'due_count': 0, 'total_items': 0, 'mastered_count': 0})|tojson }},
+  "review_activity": {{ review_activity|default([])|tojson }}
 }
 </script>
 {% endblock %}

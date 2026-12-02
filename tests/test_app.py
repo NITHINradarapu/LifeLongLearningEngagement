@@ -855,3 +855,88 @@ def test_phase_7_accessibility_preferences_and_i18n(ctx):
     assert i18n.translate("hi", "nav_dashboard") in html
 
 
+def test_phase_8_ai_observability_and_enhanced_analytics(ctx, monkeypatch):
+    """Phase 8: Record real Gemini usage_metadata + latency without fabricating tokens, and render admin observability."""
+    import json
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(appmod, "GEMINI_SDK_AVAILABLE", True)
+
+    class FakeModels:
+        def __init__(self, should_fail=False):
+            self.should_fail = should_fail
+
+        def generate_content(self, **kwargs):
+            if self.should_fail:
+                raise RuntimeError("API quota limit exceeded (429)")
+            return SimpleNamespace(
+                parsed=fake_quiz(5, "A"),
+                text=None,
+                usage_metadata=SimpleNamespace(prompt_token_count=320, candidates_token_count=180),
+            )
+
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.models = FakeModels(should_fail=False)
+
+    monkeypatch.setattr(appmod, "genai", SimpleNamespace(Client=FakeClient))
+
+    cid, _ = make_course(ctx)
+    register_student(ctx.client, email="obs_student@test.local")
+    # Students must not access /admin/ai-observability (redirects to dashboard)
+    assert ctx.client.get("/admin/ai-observability").status_code == 302
+    ctx.client.post(f"/student/enroll/{cid}")
+
+    # Trigger student quiz generation (uses generate_ai_quiz -> mocked Gemini with usage_metadata)
+    gen = ctx.client.post(f"/api/student/course/{cid}/generate-assessment", json={})
+    assert gen.status_code == 200
+    assert gen.get_json()["ok"] is True
+
+    # Check analytics payload includes review_summary and review_activity
+    an = ctx.client.get("/analytics")
+    assert an.status_code == 200
+    m = re.search(r'<script id="analytics-payload" type="application/json">(.*?)</script>', an.data.decode("utf-8"), re.S)
+    assert m is not None
+    an_payload = json.loads(m.group(1))
+    assert "review_summary" in an_payload
+    assert "review_activity" in an_payload
+
+    # Trigger a failed call -> should record error_category='rate_limit' and NULL tokens
+    class FailingClient:
+        def __init__(self, api_key=None):
+            self.models = FakeModels(should_fail=True)
+
+    monkeypatch.setattr(appmod, "genai", SimpleNamespace(Client=FailingClient))
+    with appmod.app.app_context():
+        sid = ctx.db().execute("SELECT id FROM users WHERE email='obs_student@test.local'").fetchone()["id"]
+        with pytest.raises(RuntimeError):
+            appmod.generate_ai_quiz(sid, cid, count=5)
+
+    rows = ctx.db().execute(
+        "SELECT request_type, status, latency_ms, input_tokens, output_tokens, error_category FROM ai_generation_logs ORDER BY id ASC"
+    ).fetchall()
+    assert len(rows) >= 2
+    ok_row = [r for r in rows if r["status"] == "success"][-1]
+    assert ok_row["request_type"] == "assessment"
+    assert ok_row["latency_ms"] is not None and ok_row["latency_ms"] >= 0
+    assert ok_row["input_tokens"] == 320
+    assert ok_row["output_tokens"] == 180
+
+    fail_row = [r for r in rows if r["status"] == "failed"][-1]
+    assert fail_row["error_category"] == "rate_limit"
+    assert fail_row["input_tokens"] is None
+    assert fail_row["output_tokens"] is None
+
+    # Admin can view AI observability and admin dashboard telemetry
+    ctx.client.post("/logout")
+    login(ctx.client, *ADMIN)
+    obs = ctx.client.get("/admin/ai-observability")
+    assert obs.status_code == 200
+    assert b"rate_limit" in obs.data
+    assert b"320" in obs.data
+    dash = ctx.client.get("/admin")
+    assert dash.status_code == 200
+    assert b"Course completion" in dash.data
+
+

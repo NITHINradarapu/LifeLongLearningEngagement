@@ -63,6 +63,30 @@ def build_tutor_context(db, student_id: int, course_id: int) -> dict:
     }
 
 
+class _ReplyWithUsage(str):
+    """Plain string subclass carrying optional API token-usage metadata."""
+
+    def __new__(cls, text, usage=None):
+        obj = super().__new__(cls, text)
+        obj.usage = usage or {}
+        return obj
+
+
+def _extract_usage_dict(response):
+    meta = getattr(response, "usage_metadata", None)
+    if meta is None:
+        return {}
+    prompt_tok = getattr(meta, "prompt_token_count", None)
+    cand_tok = getattr(meta, "candidates_token_count", None)
+    if prompt_tok is None and isinstance(meta, dict):
+        prompt_tok = meta.get("prompt_token_count")
+        cand_tok = meta.get("candidates_token_count")
+    return {
+        "input_tokens": int(prompt_tok) if isinstance(prompt_tok, int) else None,
+        "output_tokens": int(cand_tok) if isinstance(cand_tok, int) else None,
+    }
+
+
 def generate_tutor_reply(
     *,
     genai_module,
@@ -139,4 +163,4 @@ def generate_tutor_reply(
     reply_text = (getattr(response, "text", None) or "").strip()
     if not reply_text:
         raise RuntimeError("AI Tutor returned an empty response. Please try rephrasing your question.")
-    return reply_text
+    return _ReplyWithUsage(reply_text, usage=_extract_usage_dict(response))
