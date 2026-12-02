@@ -29,6 +29,7 @@
     "level": {{ course['level']|tojson }},
     "video_url": {{ course['video_url']|tojson }},
     "progress": {{ course['progress']|tojson }},
+    "last_watched": {{ (course['last_watched'] or 0)|tojson }},
     "completed": {{ course['completed']|tojson }}
   },
   "checkpoints": [

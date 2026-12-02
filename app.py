@@ -3,6 +3,9 @@ import os
 import json
 import sqlite3
 import secrets
+import time
+import threading
+from collections import defaultdict, deque
 from datetime import datetime, date, timedelta
 from functools import wraps
 
@@ -22,13 +25,19 @@ BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.path.join(BASE_DIR, "learninglearning.db")
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or "dev-only-change-this-secret-key"
-if not os.environ.get("SECRET_KEY"):
-    print("WARNING: SECRET_KEY is not set; using an insecure development key. Set it in .env before deploying.")
+_env_secret = os.environ.get("SECRET_KEY", "").strip()
+if not _env_secret:
+    if os.environ.get("APP_ENV", "").strip().lower() == "production":
+        raise RuntimeError("SECRET_KEY environment variable is required in production.")
+    _env_secret = secrets.token_hex(32)
+    print("WARNING: SECRET_KEY is not set; generated an ephemeral session key for this run. Set SECRET_KEY in .env before deploying.")
+app.config["SECRET_KEY"] = _env_secret
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "0") == "1"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=8)
 app.config["DATABASE"] = DB_PATH
+app.config["RATELIMIT_ENABLED"] = os.environ.get("RATELIMIT_ENABLED", "1") == "1"
 
 # Gemini is optional at import/startup time. The AI features provide a clear setup error if the SDK/key is missing.
 try:
@@ -77,9 +86,12 @@ if GEMINI_SDK_AVAILABLE:
 
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(app.config["DATABASE"], timeout=30.0)
+        db_target = app.config["DATABASE"]
+        g.db = sqlite3.connect(db_target, timeout=30.0)
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")
+        if db_target != ":memory:":
+            g.db.execute("PRAGMA journal_mode = WAL")
     return g.db
 
 
@@ -335,54 +347,18 @@ def init_db():
         db.execute("""INSERT INTO users(name,email,password_hash,role,skill_level,career_goal,created_at)
                       VALUES(?,?,?,?,?,?,?)""", (admin_name, admin_email, generate_password_hash(admin_password),
                       "admin", "advanced", "Learning Platform Administration", datetime.now().isoformat()))
-    # Lightweight migrations for databases created by earlier versions.
-    existing_tables = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    if "notifications" not in existing_tables:
-        db.execute("""CREATE TABLE notifications (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            recipient_id INTEGER NOT NULL,
-            title TEXT NOT NULL,
-            message TEXT NOT NULL,
-            notification_type TEXT NOT NULL DEFAULT 'info',
-            is_read INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(recipient_id) REFERENCES users(id) ON DELETE CASCADE
-        )""")
-    if "learning_path_items" not in existing_tables:
-        db.execute("""CREATE TABLE learning_path_items (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            student_id INTEGER NOT NULL,
-            course_id INTEGER NOT NULL,
-            reason TEXT NOT NULL,
-            priority INTEGER NOT NULL DEFAULT 50,
-            status TEXT NOT NULL DEFAULT 'recommended',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE CASCADE,
-            FOREIGN KEY(course_id) REFERENCES courses(id) ON DELETE CASCADE,
-            UNIQUE(student_id,course_id)
-        )""")
-    if "daily_learning_goals" not in existing_tables:
-        db.execute("""CREATE TABLE daily_learning_goals (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            student_id INTEGER NOT NULL,
-            goal_date TEXT NOT NULL,
-            target_minutes INTEGER NOT NULL DEFAULT 30,
-            completed_minutes INTEGER NOT NULL DEFAULT 0,
-            target_checkpoints INTEGER NOT NULL DEFAULT 1,
-            completed_checkpoints INTEGER NOT NULL DEFAULT 0,
-            UNIQUE(student_id,goal_date),
-            FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE CASCADE
-        )""")
-    if "gamification_events" not in existing_tables:
-        db.execute("""CREATE TABLE gamification_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            student_id INTEGER NOT NULL,
-            event_type TEXT NOT NULL,
-            points INTEGER NOT NULL DEFAULT 0,
-            description TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE CASCADE
-        )""")
+
+    # Performance indexes for frequent student/course/AI lookups (safe on existing DBs).
+    db.executescript("""
+    CREATE INDEX IF NOT EXISTS idx_enrollments_student
+        ON enrollments(student_id, course_id);
+    CREATE INDEX IF NOT EXISTS idx_checkpoint_attempts_student
+        ON checkpoint_attempts(student_id, correct);
+    CREATE INDEX IF NOT EXISTS idx_assessment_attempts_student
+        ON assessment_attempts(student_id, completed_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_logs_student_date
+        ON ai_generation_logs(student_id, status, created_at);
+    """)
     engagement.init_schema(db)
     db.commit()
 
@@ -427,10 +403,35 @@ def engagement_autorun():
 
 
 # ---------------------------------------------------------------------------
-# CSRF protection
+# Sliding-window rate limiter & CSRF protection
 # ---------------------------------------------------------------------------
 
-CSRF_EXEMPT_ENDPOINTS = {"login", "register", "static"}
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: dict[str, deque] = defaultdict(deque)
+
+
+def _check_rate_limit(bucket: str, key: str, limit: int, window_seconds: int) -> bool:
+    """Return True if the request is allowed; False if rate limit is exceeded."""
+    if not app.config.get("RATELIMIT_ENABLED", True):
+        return True
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    full_key = f"{bucket}:{key}"
+    with _RATE_LOCK:
+        q = _RATE_BUCKETS[full_key]
+        while q and q[0] < cutoff:
+            q.popleft()
+        if len(q) >= limit:
+            return False
+        q.append(now)
+        return True
+
+
+def _client_ip() -> str:
+    return (request.remote_addr or "unknown").strip()
+
+
+CSRF_EXEMPT_ENDPOINTS = {"static"}
 
 
 def _csrf_token() -> str:
@@ -550,14 +551,18 @@ def get_adaptive_context(student_id, course_id):
         raise ValueError("The selected learner no longer exists. Please choose another learner.")
     if course is None:
         raise ValueError("The selected course no longer exists.")
-    history = db.execute("""SELECT score, completion_seconds, taken_at FROM quiz_results
-                           WHERE student_id=? AND course_id=? ORDER BY taken_at DESC LIMIT 8""", (student_id, course_id)).fetchall()
+    history = db.execute("""SELECT score, completion_seconds, completed_at AS taken_at FROM assessment_attempts aa
+                           JOIN assessments a ON a.id=aa.assessment_id
+                           WHERE aa.student_id=? AND a.course_id=? ORDER BY aa.completed_at DESC LIMIT 8""", (student_id, course_id)).fetchall()
+    if not history:
+        history = db.execute("""SELECT score, completion_seconds, taken_at FROM quiz_results
+                               WHERE student_id=? AND course_id=? ORDER BY taken_at DESC LIMIT 8""", (student_id, course_id)).fetchall()
     topics = db.execute("""SELECT topic, attempts, accuracy, strength_level FROM learner_topic_performance
                           WHERE student_id=? AND course_id=? ORDER BY accuracy ASC""", (student_id, course_id)).fetchall()
     return student, course, history, topics
 
 
-def generate_ai_quiz(student_id, course_id, count=10, difficulty="adaptive", admin_id=None):
+def generate_ai_quiz(student_id, course_id, count=10, difficulty="adaptive", admin_id=None, topic=""):
     if not GEMINI_SDK_AVAILABLE:
         raise RuntimeError("Google GenAI SDK is not installed. Run: pip install -r requirements.txt")
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
@@ -576,6 +581,7 @@ def generate_ai_quiz(student_id, course_id, count=10, difficulty="adaptive", adm
     weak_topics = [f"{t['topic']} ({t['accuracy']:.0f}% accuracy)" for t in topics if t["accuracy"] < 70][:6]
     strong_topics = [f"{t['topic']} ({t['accuracy']:.0f}% accuracy)" for t in topics if t["accuracy"] >= 70][:6]
     history_text = "; ".join(f"{h['score']:.0f}%" for h in history) or "No previous assessments"
+    focus_topic = str(topic or "").strip()
 
     prompt = f"""
 You are the assessment engine for an adaptive lifelong learning platform.
@@ -585,6 +591,7 @@ Category: {course['category']}
 Course level: {course['level']}
 Course description: {course['description']}
 Career target: {course['career_target']}
+Focus topic / learning outcome: {focus_topic or 'General course coverage'}
 Learner level: {student['skill_level']}
 Learner career goal: {student['career_goal'] or 'Not specified'}
 Previous scores: {history_text}
@@ -593,7 +600,7 @@ Strong topics to extend: {', '.join(strong_topics) or 'Not established'}
 Requested difficulty: {difficulty}
 
 Rules:
-- Cover the course description and career target.
+- Cover the course description and career target{f', prioritizing the focus topic: {focus_topic}' if focus_topic else ''}.
 - Adapt difficulty to the learner; use more remediation questions for weak topics and a smaller number of stretch questions for strong topics.
 - Every question must have exactly four plausible options and exactly one correct answer.
 - Do not use trick wording, ambiguous answers, or duplicate questions.
@@ -690,6 +697,9 @@ def index():
 def register():
     form = {"name": "", "email": "", "career_goal": ""}
     if request.method == "POST":
+        if not _check_rate_limit("register", _client_ip(), 5, 900):
+            flash("Too many registration attempts. Please try again in a few minutes.", "danger")
+            return render_template("register.html", form=form), 429
         form["name"] = request.form.get("name", "").strip()
         form["email"] = request.form.get("email", "").strip().lower()
         form["career_goal"] = request.form.get("career_goal", "").strip()
@@ -731,6 +741,10 @@ def login():
     form = {"email": ""}
     if request.method == "POST":
         form["email"] = request.form.get("email", "").strip().lower()
+        rl_key = f"{_client_ip()}:{form['email'] or 'anon'}"
+        if not _check_rate_limit("login", rl_key, 10, 900):
+            flash("Too many sign-in attempts. Please wait a few minutes before trying again.", "danger")
+            return render_template("login.html", form=form), 429
         password = request.form.get("password", "")
         if not form["email"] or not password:
             flash("Enter your email and password.", "danger")
@@ -739,6 +753,7 @@ def login():
         user = get_db().execute("SELECT * FROM users WHERE email=?", (form["email"],)).fetchone()
         if user and check_password_hash(user["password_hash"], password):
             session.clear()
+            session.permanent = True
             session["user_id"] = user["id"]
             session["role"] = user["role"]
             update_streak(user["id"])
@@ -747,7 +762,7 @@ def login():
     return render_template("login.html", form=form)
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     session.clear()
     return redirect(url_for("index"))
@@ -815,7 +830,7 @@ def create_broadcast_notification(sender_id, title, message, notification_type="
     db.executemany(
         """INSERT INTO notifications(recipient_id,title,message,notification_type,is_read,created_at)
            VALUES(?,?,?,?,0,?)""",
-        [(r["id"], title, message, notification_type, 0, now) for r in rows]
+        [(r["id"], title, message, notification_type, now) for r in rows]
     )
     db.commit()
     return len(rows)
@@ -848,6 +863,72 @@ def api_notifications():
         "unread": get_notification_count(user_id),
         "notifications": [dict(r) for r in rows]
     })
+
+
+@app.route("/api/search")
+@login_required
+def api_search():
+    """Search courses, assessments, or learners (role-scoped) for the topbar search input."""
+    q = (request.args.get("q") or "").strip()
+    if len(q) < 2:
+        return jsonify({"ok": True, "results": []})
+    like = f"%{q[:80]}%"
+    db = get_db()
+    role = session.get("role")
+    results = []
+    if role == "admin":
+        courses = db.execute(
+            "SELECT id, title, category, level FROM courses WHERE title LIKE ? OR category LIKE ? OR description LIKE ? ORDER BY id DESC LIMIT 5",
+            (like, like, like)
+        ).fetchall()
+        for c in courses:
+            results.append({
+                "type": "Course",
+                "title": c["title"],
+                "subtitle": f"{c['category']} · {c['level']}",
+                "url": url_for("admin_course_edit", course_id=c["id"]),
+            })
+        students = db.execute(
+            "SELECT id, name, email, skill_level FROM users WHERE role='student' AND (name LIKE ? OR email LIKE ? OR career_goal LIKE ?) ORDER BY id DESC LIMIT 5",
+            (like, like, like)
+        ).fetchall()
+        for s in students:
+            results.append({
+                "type": "Learner",
+                "title": s["name"],
+                "subtitle": f"{s['email']} · {s['skill_level']}",
+                "url": url_for("admin_student_detail", student_id=s["id"]),
+            })
+    else:
+        uid = session["user_id"]
+        enrolled_ids = {r["course_id"] for r in db.execute("SELECT course_id FROM enrollments WHERE student_id=?", (uid,)).fetchall()}
+        courses = db.execute(
+            "SELECT id, title, category, level FROM courses WHERE published=1 AND (title LIKE ? OR category LIKE ? OR description LIKE ?) ORDER BY id DESC LIMIT 6",
+            (like, like, like)
+        ).fetchall()
+        for c in courses:
+            results.append({
+                "type": "Enrolled" if c["id"] in enrolled_ids else "Course",
+                "title": c["title"],
+                "subtitle": f"{c['category']} · {c['level']}",
+                "url": url_for("learn_course", course_id=c["id"]) if c["id"] in enrolled_ids else url_for("course_catalog"),
+            })
+        assessments = db.execute(
+            f"""SELECT a.id, a.title, c.title AS course_title FROM assessments a
+                JOIN courses c ON c.id=a.course_id
+                JOIN enrollments e ON e.course_id=c.id AND e.student_id=?
+                WHERE a.status='published' AND {visible_assessment_sql('a')} AND a.title LIKE ?
+                ORDER BY a.created_at DESC LIMIT 4""",
+            (uid, uid, like)
+        ).fetchall()
+        for a in assessments:
+            results.append({
+                "type": "Assessment",
+                "title": a["title"],
+                "subtitle": a["course_title"],
+                "url": url_for("take_assessment", assessment_id=a["id"]),
+            })
+    return jsonify({"ok": True, "results": results[:10]})
 
 
 def sync_daily_goal(student_id):
@@ -1118,13 +1199,23 @@ def analytics():
     db = get_db()
     student_id = session["user_id"]
     results = db.execute("""
-        SELECT qr.score, qr.completion_seconds, qr.taken_at, c.title AS course_title
-        FROM quiz_results qr
-        JOIN courses c ON c.id = qr.course_id
-        WHERE qr.student_id = ?
-        ORDER BY qr.taken_at DESC
+        SELECT aa.score, aa.completion_seconds, aa.completed_at AS taken_at, c.title AS course_title
+        FROM assessment_attempts aa
+        JOIN assessments a ON a.id = aa.assessment_id
+        JOIN courses c ON c.id = a.course_id
+        WHERE aa.student_id = ?
+        ORDER BY aa.completed_at DESC
         LIMIT 20
     """, (student_id,)).fetchall()
+    if not results:
+        results = db.execute("""
+            SELECT qr.score, qr.completion_seconds, qr.taken_at, c.title AS course_title
+            FROM quiz_results qr
+            JOIN courses c ON c.id = qr.course_id
+            WHERE qr.student_id = ?
+            ORDER BY qr.taken_at DESC
+            LIMIT 20
+        """, (student_id,)).fetchall()
     attendance = db.execute("""
         SELECT a.attendance_date, a.status, c.title
         FROM attendance a
@@ -1213,8 +1304,6 @@ def checkpoint():
         # a learning event and the attendance trigger. Points are awarded once per checkpoint.
         award_points(student_id, 10, "checkpoint", f"Completed video checkpoint #{cp['id']} successfully.")
         sync_daily_goal(student_id)
-        db.execute("UPDATE daily_learning_goals SET completed_checkpoints=MIN(target_checkpoints,completed_checkpoints+1) WHERE student_id=? AND goal_date=?",
-                   (student_id, date.today().isoformat()))
     if correct:
         db.execute("INSERT OR IGNORE INTO attendance(student_id,course_id,attendance_date,status) VALUES(?,?,?,'present')", (student_id, cp["course_id"], date.today().isoformat()))
         update_streak(student_id)
@@ -1296,8 +1385,11 @@ def student_generate_assessment(course_id):
         quiz = generate_ai_quiz(student_id, course_id, count, difficulty)
         assessment_id = save_assessment(course_id, quiz, difficulty, created_for=student_id)
         return jsonify({"ok": True, "assessment_id": assessment_id, "question_count": len(quiz.questions)})
-    except Exception as exc:
+    except (ValueError, RuntimeError) as exc:
         return jsonify({"ok": False, "message": str(exc)}), 500
+    except Exception:
+        app.logger.exception("Unexpected error during student AI assessment generation")
+        return jsonify({"ok": False, "message": "Unable to generate AI assessment right now. Please try again later."}), 500
 
 
 @app.route("/student/assessments/<int:course_id>")
@@ -1324,6 +1416,10 @@ def take_assessment(assessment_id):
     if not assessment or not db.execute("SELECT 1 FROM enrollments WHERE student_id=? AND course_id=?", (student_id, assessment["course_id"])).fetchone():
         flash("Assessment unavailable.", "danger"); return redirect(url_for("student_dashboard"))
     questions = db.execute("SELECT id,question,option_a,option_b,option_c,option_d,difficulty,topic FROM assessment_questions WHERE assessment_id=? ORDER BY id", (assessment_id,)).fetchall()
+    starts = session.get("assessment_starts", {})
+    starts[str(assessment_id)] = datetime.now().isoformat()
+    session["assessment_starts"] = starts
+    session.modified = True
     return render_template("take_assessment.html", assessment=assessment, questions=questions)
 
 
@@ -1336,9 +1432,22 @@ def submit_assessment(assessment_id):
     if not isinstance(answers, dict):
         return jsonify({"ok": False, "message": "Invalid answers."}), 400
     try:
-        completion_seconds = max(0.0, float(data.get("completion_seconds", 0)))
+        client_seconds = max(0.0, min(14400.0, float(data.get("completion_seconds", 0))))
     except (TypeError, ValueError):
-        completion_seconds = 0.0
+        client_seconds = 0.0
+    starts = session.get("assessment_starts", {})
+    started_at_iso = starts.pop(str(assessment_id), None)
+    if started_at_iso is not None:
+        session["assessment_starts"] = starts
+        session.modified = True
+    now_dt = datetime.now()
+    completion_seconds = client_seconds
+    if started_at_iso:
+        try:
+            server_seconds = max(0.0, min(14400.0, (now_dt - datetime.fromisoformat(started_at_iso)).total_seconds()))
+            completion_seconds = round(server_seconds, 1)
+        except ValueError:
+            pass
     db = get_db()
     assessment = db.execute(f"SELECT * FROM assessments WHERE id=? AND status='published' AND {visible_assessment_sql()}",
                             (assessment_id, session["user_id"])).fetchone()
@@ -1357,9 +1466,9 @@ def submit_assessment(assessment_id):
         topic = q["topic"] or "General"
         topic_stats.setdefault(topic, [0, 0]); topic_stats[topic][0] += 1; topic_stats[topic][1] += int(is_correct)
     score = round(correct_count / len(questions) * 100, 2)
-    now = datetime.now().isoformat()
+    now = now_dt.isoformat()
     cur = db.execute("""INSERT INTO assessment_attempts(assessment_id,student_id,score,correct_answers,total_questions,completion_seconds,started_at,completed_at)
-                       VALUES(?,?,?,?,?,?,?,?)""", (assessment_id, session["user_id"], score, correct_count, len(questions), completion_seconds, None, now))
+                       VALUES(?,?,?,?,?,?,?,?)""", (assessment_id, session["user_id"], score, correct_count, len(questions), completion_seconds, started_at_iso, now))
     attempt_id = cur.lastrowid
     for qid, selected, ok in answer_rows:
         db.execute("INSERT INTO assessment_answers(attempt_id,question_id,selected_answer,is_correct) VALUES(?,?,?,?)", (attempt_id, qid, selected, ok))
@@ -1588,6 +1697,9 @@ def admin_checkpoint_delete(checkpoint_id):
 @login_required
 @role_required("admin")
 def admin_ai_generate(course_id):
+    if not _check_rate_limit("admin_ai", str(session["user_id"]), 30, 3600):
+        flash("Hourly AI generation limit reached. Please try again shortly.", "danger")
+        return redirect(url_for("admin_course_edit", course_id=course_id))
     count=max(5,min(30,request.form.get("question_count",type=int) or 10))
     difficulty=request.form.get("difficulty","adaptive")
     if difficulty not in DIFFICULTIES: difficulty="adaptive"
@@ -1596,14 +1708,12 @@ def admin_ai_generate(course_id):
     # Course-level generation intentionally works without an enrolled learner.
     try:
         quiz=generate_ai_quiz(student_id,course_id,count,difficulty,admin_id=session["user_id"]); aid=save_assessment(course_id,quiz,difficulty); flash(f"AI assessment generated with {len(quiz.questions)} questions.","success")
-    except Exception as exc:
+    except (ValueError, RuntimeError) as exc:
         flash(str(exc),"danger")
+    except Exception:
+        app.logger.exception("Unexpected error during admin_ai_generate")
+        flash("AI assessment generation failed. Please try again later.","danger")
     return redirect(url_for("admin_course_edit",course_id=course_id))
-
-
-def db_student_id_for_course(course_id):
-    row=get_db().execute("SELECT u.id FROM users u JOIN enrollments e ON e.student_id=u.id WHERE e.course_id=? AND u.role='student' ORDER BY u.id LIMIT 1",(course_id,)).fetchone()
-    return row["id"] if row else None
 
 
 @app.route("/admin/assessment/<int:assessment_id>/delete",methods=["POST"])
@@ -1633,7 +1743,11 @@ def admin_student_detail(student_id):
     db=get_db(); student=db.execute("SELECT * FROM users WHERE id=? AND role='student'",(student_id,)).fetchone()
     if not student: flash("Student not found.","danger"); return redirect(url_for("admin_students"))
     courses=db.execute("SELECT c.title,e.progress,e.completed,e.enrolled_at FROM enrollments e JOIN courses c ON c.id=e.course_id WHERE e.student_id=?",(student_id,)).fetchall()
-    quizzes=db.execute("SELECT c.title,q.score,q.completion_seconds,q.taken_at FROM quiz_results q JOIN courses c ON c.id=q.course_id WHERE q.student_id=? ORDER BY q.taken_at DESC",(student_id,)).fetchall()
+    quizzes=db.execute("""SELECT c.title,aa.score,aa.completion_seconds,aa.completed_at AS taken_at
+                          FROM assessment_attempts aa JOIN assessments a ON a.id=aa.assessment_id
+                          JOIN courses c ON c.id=a.course_id WHERE aa.student_id=? ORDER BY aa.completed_at DESC""",(student_id,)).fetchall()
+    if not quizzes:
+        quizzes=db.execute("SELECT c.title,q.score,q.completion_seconds,q.taken_at FROM quiz_results q JOIN courses c ON c.id=q.course_id WHERE q.student_id=? ORDER BY q.taken_at DESC",(student_id,)).fetchall()
     topics=db.execute("SELECT c.title,t.topic,t.accuracy,t.strength_level FROM learner_topic_performance t JOIN courses c ON c.id=t.course_id WHERE t.student_id=? ORDER BY t.accuracy",(student_id,)).fetchall()
     risk=engagement.compute_risk(db,student); engagement.save_snapshot(db,student_id,risk); db.commit()
     nudges=db.execute("SELECT * FROM nudges WHERE student_id=? ORDER BY sent_at DESC LIMIT 10",(student_id,)).fetchall()
@@ -1761,9 +1875,16 @@ def admin_ai_assessment():
     difficulty = "adaptive"
 
     if request.method == "POST":
+        if not _check_rate_limit("admin_ai", str(session["user_id"]), 30, 3600):
+            flash("Hourly AI generation limit reached. Please try again shortly.", "danger")
+            return render_template("admin_ai_assessment.html", courses=courses, questions=[],
+                                   selected_course=None, selected_topic=selected_topic,
+                                   difficulty=difficulty), 429
         course_id = request.form.get("course_id", type=int)
         selected_topic = request.form.get("topic", "").strip()
         difficulty = request.form.get("difficulty", "adaptive").strip().lower()
+        if difficulty not in DIFFICULTIES:
+            difficulty = "adaptive"
         count = max(5, min(request.form.get("question_count", type=int) or 10, 30))
 
         selected_course = db.execute("SELECT * FROM courses WHERE id=?", (course_id,)).fetchone()
@@ -1776,7 +1897,7 @@ def admin_ai_assessment():
         try:
             # Use the same validated generator as the rest of the platform so
             # AI assessments have one consistent database schema and workflow.
-            quiz = generate_ai_quiz(None, course_id, count, difficulty, admin_id=session["user_id"])
+            quiz = generate_ai_quiz(None, course_id, count, difficulty, admin_id=session["user_id"], topic=selected_topic)
             assessment_id = save_assessment(course_id, quiz, difficulty)
             questions = [
                 {
@@ -1790,8 +1911,11 @@ def admin_ai_assessment():
                 for q in quiz.questions
             ]
             flash(f"AI assessment created successfully with {len(questions)} questions (Assessment #{assessment_id}).", "success")
-        except Exception as exc:
+        except (ValueError, RuntimeError) as exc:
             flash(f"AI assessment generation failed: {exc}", "danger")
+        except Exception:
+            app.logger.exception("Unexpected error during admin_ai_assessment")
+            flash("AI assessment generation failed due to an unexpected error.", "danger")
 
     return render_template("admin_ai_assessment.html", courses=courses,
                            questions=questions, selected_course=selected_course,

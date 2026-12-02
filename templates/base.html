@@ -46,15 +46,22 @@
   {% endif %}
   <div class="nav-spacer"></div>
   <div class="side-tip"><i class="bi bi-lightbulb-fill"></i><div><strong>Learning tip</strong><small>Short, consistent sessions build stronger long-term retention.</small></div></div>
-  <a class="side-link logout-link" href="{{url_for('logout')}}"><i class="bi bi-box-arrow-left"></i> Sign out</a>
+  <form method="post" action="{{url_for('logout')}}" class="mt-2">
+    {{ csrf_field() }}
+    <button type="submit" class="side-link logout-link w-100 border-0 bg-transparent text-start"><i class="bi bi-box-arrow-left"></i> Sign out</button>
+  </form>
 </aside>
 {% endif %}
 
 <div class="main-area {% if not current_user %}public-area{% endif %}">
 {% if current_user %}
 <header class="topbar">
-  <button class="mobile-menu" id="mobileMenu"><i class="bi bi-list"></i></button>
-  <div class="top-search"><i class="bi bi-search"></i><input placeholder="Search your learning space..." id="globalSearch"></div>
+  <button class="mobile-menu" id="mobileMenu" aria-label="Toggle navigation"><i class="bi bi-list"></i></button>
+  <div class="top-search position-relative">
+    <i class="bi bi-search"></i>
+    <input placeholder="Search courses, assessments, learners..." id="globalSearch" autocomplete="off" aria-label="Search learning space">
+    <div id="globalSearchResults" class="notification-panel" style="left:0;right:auto;top:46px;width:min(420px,85vw)" role="listbox"></div>
+  </div>
   <div class="top-actions">
     <div class="notification-wrap">
       <button class="icon-btn notification-btn" id="notificationBell" type="button" aria-label="Notifications">
@@ -62,7 +69,7 @@
       </button>
       <div class="notification-panel" id="notificationPanel">
         <div class="notification-head">
-          <div><strong>Notifications</strong><small>{{notification_count}} unread</small></div>
+          <div><strong>Notifications</strong><small id="unreadCountText">{{notification_count}} unread</small></div>
           <button type="button" class="btn btn-sm btn-link p-0" id="markAllRead">Mark all read</button>
         </div>
         <div class="notification-list">
@@ -102,6 +109,25 @@ const menu=document.getElementById('mobileMenu'), side=document.getElementById('
 if(menu) menu.onclick=()=>side.classList.toggle('open');
 document.querySelectorAll('.toast-message').forEach(x=>setTimeout(()=>x.remove(),4000));
 
+function updateUnreadBadge(count) {
+  const unreadEl = document.getElementById('unreadCountText');
+  if (unreadEl) unreadEl.textContent = `${count} unread`;
+  if (!bell) return;
+  const dot = bell.querySelector('.notification-dot');
+  if (count > 0) {
+    const label = count > 99 ? '99+' : String(count);
+    if (dot) dot.textContent = label;
+    else {
+      const d = document.createElement('span');
+      d.className = 'notification-dot';
+      d.textContent = label;
+      bell.appendChild(d);
+    }
+  } else if (dot) {
+    dot.remove();
+  }
+}
+
 const bell=document.getElementById('notificationBell'), panel=document.getElementById('notificationPanel');
 if(bell && panel){
   bell.addEventListener('click',()=>panel.classList.toggle('show'));
@@ -111,16 +137,23 @@ if(bell && panel){
   document.querySelectorAll('.notification-read').forEach(btn=>{
     btn.addEventListener('click',async e=>{
       e.stopPropagation();
-      await fetch('/notifications/read/'+btn.dataset.id,{method:'POST',headers:{'X-CSRF-Token':_csrfToken}});
-      btn.closest('.notification-item').classList.remove('unread');
-      btn.remove();
+      const res=await fetch('/notifications/read/'+btn.dataset.id,{method:'POST',headers:{'X-CSRF-Token':_csrfToken}});
+      if(res.ok){
+        const data=await res.json();
+        btn.closest('.notification-item').classList.remove('unread');
+        btn.remove();
+        if(typeof data.unread==='number') updateUnreadBadge(data.unread);
+      }
     });
   });
   const all=document.getElementById('markAllRead');
   if(all) all.addEventListener('click',async()=>{
-    await fetch('/notifications/read-all',{method:'POST',headers:{'X-CSRF-Token':_csrfToken}});
-    document.querySelectorAll('.notification-item').forEach(x=>x.classList.remove('unread'));
-    document.querySelectorAll('.notification-read').forEach(x=>x.remove());
+    const res=await fetch('/notifications/read-all',{method:'POST',headers:{'X-CSRF-Token':_csrfToken}});
+    if(res.ok){
+      document.querySelectorAll('.notification-item').forEach(x=>x.classList.remove('unread'));
+      document.querySelectorAll('.notification-read').forEach(x=>x.remove());
+      updateUnreadBadge(0);
+    }
   });
 }
 
@@ -132,13 +165,53 @@ if (bell) {
       const res=await fetch('/api/notifications');
       if(!res.ok) return;
       const data=await res.json();
-      const dot=bell.querySelector('.notification-dot');
-      if(data.unread>0){
-        if(dot) dot.textContent=data.unread>99?'99+':data.unread;
-        else { const d=document.createElement('span'); d.className='notification-dot'; d.textContent=data.unread>99?'99+':data.unread; bell.appendChild(d); }
-      } else if(dot) dot.remove();
+      if(typeof data.unread==='number') updateUnreadBadge(data.unread);
     } catch(e) {}
   }, 10000);
+}
+
+// Global search autocomplete
+const searchInput=document.getElementById('globalSearch'), searchResults=document.getElementById('globalSearchResults');
+if(searchInput && searchResults){
+  let searchTimer=null;
+  const closeSearch=()=>searchResults.classList.remove('show');
+  searchInput.addEventListener('input',()=>{
+    clearTimeout(searchTimer);
+    const q=searchInput.value.trim();
+    if(q.length<2){searchResults.replaceChildren();closeSearch();return;}
+    searchTimer=setTimeout(async()=>{
+      try{
+        const res=await fetch('/api/search?q='+encodeURIComponent(q));
+        if(!res.ok) return;
+        const data=await res.json();
+        searchResults.replaceChildren();
+        if(!data.results || !data.results.length){
+          const empty=document.createElement('div');
+          empty.className='notification-empty py-3';
+          empty.textContent='No matching results found.';
+          searchResults.appendChild(empty);
+        } else {
+          data.results.forEach(item=>{
+            const a=document.createElement('a');
+            a.href=item.url;
+            a.className='notification-item text-decoration-none text-dark';
+            const copy=document.createElement('div');
+            copy.className='notification-copy';
+            const title=document.createElement('strong');
+            title.textContent=`[${item.type}] ${item.title}`;
+            const sub=document.createElement('p');
+            sub.textContent=item.subtitle||'';
+            copy.append(title,sub);
+            a.appendChild(copy);
+            searchResults.appendChild(a);
+          });
+        }
+        searchResults.classList.add('show');
+      }catch(e){}
+    },250);
+  });
+  searchInput.addEventListener('keydown',e=>{if(e.key==='Escape')closeSearch();});
+  document.addEventListener('click',e=>{if(!e.target.closest('.top-search'))closeSearch();});
 }
 </script>
 {% block scripts %}{% endblock %}
