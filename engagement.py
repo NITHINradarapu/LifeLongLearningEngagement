@@ -96,15 +96,26 @@ def _activity_dates(db, student_id, since):
     else:
         d = _to_date(since)
         s = d.isoformat() if d else str(since)[:10]
-    rows = db.execute("""
-        SELECT date(attempted_at) d FROM checkpoint_attempts WHERE student_id=? AND date(attempted_at)>=?
-        UNION SELECT date(completed_at) FROM assessment_attempts WHERE student_id=? AND date(completed_at)>=?
-        UNION SELECT attendance_date FROM attendance WHERE student_id=? AND attendance_date>=?
-        UNION SELECT goal_date FROM daily_learning_goals
-              WHERE student_id=? AND goal_date>=? AND (completed_seconds>0 OR completed_checkpoints>0)
-        UNION SELECT date(enrolled_at) FROM enrollments WHERE student_id=? AND date(enrolled_at)>=?
-    """, (student_id, s) * 5).fetchall()
-    return {_to_date(r["d"]) for r in rows if r["d"]}
+
+    tables = {
+        r[0]
+        for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    unions = [
+        "SELECT date(attempted_at) d FROM checkpoint_attempts WHERE student_id=? AND date(attempted_at)>=?",
+        "SELECT date(completed_at) FROM assessment_attempts WHERE student_id=? AND date(completed_at)>=?",
+        "SELECT attendance_date FROM attendance WHERE student_id=? AND attendance_date>=?",
+        "SELECT goal_date FROM daily_learning_goals WHERE student_id=? AND goal_date>=? AND (completed_seconds>0 OR completed_checkpoints>0)",
+        "SELECT date(enrolled_at) FROM enrollments WHERE student_id=? AND date(enrolled_at)>=?",
+    ]
+    if "review_logs" in tables:
+        unions.append("SELECT date(reviewed_at) FROM review_logs WHERE student_id=? AND date(reviewed_at)>=?")
+    if "tutor_messages" in tables:
+        unions.append("SELECT date(created_at) FROM tutor_messages WHERE student_id=? AND role='user' AND date(created_at)>=?")
+
+    sql = " UNION ".join(unions)
+    rows = db.execute(sql, (student_id, s) * len(unions)).fetchall()
+    return {_to_date(r[0]) for r in rows if r[0]}
 
 
 def compute_risk(db, student, now=None):

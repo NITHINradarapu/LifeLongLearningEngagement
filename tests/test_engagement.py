@@ -240,3 +240,41 @@ def test_activity_dates_handles_datetime_since(db):
     since_dt = NOW - timedelta(days=2)
     dates = engagement._activity_dates(db, s["id"], since_dt)
     assert len(dates) >= 1
+
+
+def test_activity_dates_includes_sm2_reviews_and_tutor_turns(db):
+    s = add_student(db, name="SM2 Tutor Learner", last_active_days_ago=10)
+    cid = add_course(db)
+    review_day = (NOW - timedelta(days=1)).date().isoformat()
+    tutor_day = NOW.date().isoformat()
+
+    aid = db.execute(
+        """INSERT INTO assessments(course_id,title,instructions,difficulty,question_count,status,created_at)
+           VALUES(?,'Q','Inst','beginner',1,'published',?)""",
+        (cid, NOW.isoformat()),
+    ).lastrowid
+    qid = db.execute(
+        """INSERT INTO assessment_questions(assessment_id,question,option_a,option_b,option_c,option_d,correct_answer,explanation,difficulty,topic,learning_objective)
+           VALUES(?,'Q?','A','B','C','D','A','Because','beginner','SQL','Queries')""",
+        (aid,),
+    ).lastrowid
+    item_id = db.execute(
+        """INSERT INTO review_items(student_id,course_id,question_id,topic,next_review_date)
+           VALUES(?,?,?,'SQL',?)""",
+        (s["id"], cid, qid, review_day),
+    ).lastrowid
+    db.execute(
+        """INSERT INTO review_logs(review_item_id,student_id,quality,ease_factor,interval_days,reviewed_at)
+           VALUES(?,?,4,2.5,1,?)""",
+        (item_id, s["id"], f"{review_day}T10:00:00"),
+    )
+    db.execute(
+        """INSERT INTO tutor_messages(student_id,course_id,role,style,content,created_at)
+           VALUES(?,?,'user','balanced','Explain GROUP BY',?)""",
+        (s["id"], cid, f"{tutor_day}T11:00:00"),
+    )
+    db.commit()
+
+    dates = engagement._activity_dates(db, s["id"], NOW - timedelta(days=7))
+    assert (NOW - timedelta(days=1)).date() in dates
+    assert NOW.date() in dates

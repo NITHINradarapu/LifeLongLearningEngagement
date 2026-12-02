@@ -27,31 +27,31 @@ An intelligent, multi-layered adaptive learning platform designed to solve the *
 +---------------------------------------------------------------------------------------------------+
 |   [ STUDENT / LEARNER PORTAL ]                         [ EDUCATOR / MENTOR PORTAL ]               |
 |   • In-Video Active Checkpoints (Video Player)         • Course Authoring & Checkpoint Insertion  |
-|   • Dynamic Goal-Aligned Learning Path                 • AI Assessment Studio (Gemini 2.0)        |
-|   • Micro-Topic Mastery Radar (Chart.js)               • Student Heatmaps & At-Risk Early Warning |
-|   • Daily Goals, Streaks & Gamification Badges         • AI Prompt Observability & Audit Logs     |
+|   • Goal-Aligned Learning Path & Roadmaps                  • AI Assessment Studio (Gemini)             |
+|   • Micro-Topic Mastery & SM-2 Revision (React Islands)    • Student Heatmaps & At-Risk Early Warning  |
+|   • Course-Aware AI Tutor & Accessibility (EN/HI/TE)       • AI Observability & Telemetry Logs         |
 +---------------------------------------------------------------------------------------------------+
-                                                  | (HTTPS / CSRF Protected)
+                                                  | (HTTP / CSRF Protected)
                                                   v
 +---------------------------------------------------------------------------------------------------+
 |                                  INTELLIGENT APPLICATION TIER                                     |
 +---------------------------------------------------------------------------------------------------+
-|   • Checkpoint Controller: Timestamp-triggered pauses enforcing active cognitive retrieval        |
-|   • GenAI Engine: Google Gemini 2.0 Flash + Pydantic schema validation (AIQuiz, AIQuestion)       |
-|   • Cognitive Diagnostics: Evaluates micro-topic accuracy (Developing, Proficient, Mastered)     |
-|   • Retention Scheduler: SuperMemo-2 (SM-2) algorithm calculating dynamic review intervals        |
-|   • Early Warning Detector: Composite hazard index R_risk identifying disengagement patterns     |
-|   • Habit Loop Processor: Daily study minutes, active checkpoint quotas & streak maintenance      |
+|   • Checkpoint Controller: Timestamp pauses (HTML5 + YouTube IFrame API) + non-punitive timers     |
+|   • GenAI Engine (`ai_engine.py`, `app.py`): Google Gemini + Pydantic schema validation & Tutor    |
+|   • Adaptive Diagnostics (`adaptive_engine.py`): Whole-word topic analysis, skill gaps & roadmaps  |
+|   • Retention Scheduler (`spaced_repetition.py`): Genuine SuperMemo-2 (SM-2) review scheduling    |
+|   • Early Warning Detector (`engagement.py`): 5-signal explainable dropout risk & auto-nudges      |
+|   • Accessibility & i18n (`i18n.py`): Persistent reading preferences + English / Hindi / Telugu UI   |
 +---------------------------------------------------------------------------------------------------+
                                                   |
                                                   v
 +---------------------------------------------------------------------------------------------------+
 |                                       DATA PERSISTENCE TIER                                       |
 +---------------------------------------------------------------------------------------------------+
-|   SQLite Relational Engine with Foreign-Key Cascade Constraints (ON DELETE CASCADE):              |
+|   SQLite Relational Engine (`PRAGMA foreign_keys = ON`, WAL mode):                                 |
 |   users | courses | enrollments | checkpoints | checkpoint_attempts | assessments | quiz_results   |
-|   learner_topic_performance | learning_path_items | daily_learning_goals | gamification_events   |
-|   ai_generation_logs | notifications | messages | attendance                                      |
+|   assessment_attempts | learner_topic_performance | review_items | review_logs | tutor_messages    |
+|   daily_learning_goals | gamification_events | ai_generation_logs | notifications | risk_snapshots |
 +---------------------------------------------------------------------------------------------------+
 ```
 
@@ -59,15 +59,15 @@ An intelligent, multi-layered adaptive learning platform designed to solve the *
 
 ## 🚀 Key Intelligent Subsystems & Innovations
 
-| Subsystem | Underlying Algorithm / Model | Engagement & Pedagogical Function |
+| Subsystem | Underlying Implementation | Engagement & Pedagogical Function |
 |---|---|---|
-| **In-Video Active Checkpoints** | Timestamp Event Listeners (`checkpoints`, `checkpoint_attempts`) | Eliminates passive video watching; pauses video playback at specific timestamps to enforce active recall. |
-| **Generative AI Adaptive Assessments** | **Google Gemini 2.0 Flash** + **Pydantic Schemas** (`AIQuiz`, `AIQuestion`) | Automatically generates difficulty-calibrated quizzes with validated options, correct answers, and pedagogical explanations. |
-| **Micro-Topic Cognitive Diagnostics** | Accuracy Thresholding (`learner_topic_performance`) | Classifies learner understanding per micro-topic into *Developing*, *Proficient*, and *Mastered*, pinpointing exact skill deficits. |
-| **Goal-Aligned Adaptive Pathways** | Tabular Q-Learning ($\epsilon$-greedy) + Priority Queue (`learning_path_items`) | Recommends optimal courses tailored to learner career goals and assessed skill levels. |
-| **Spaced Repetition Review** | **SuperMemo-2 (SM-2)** algorithm | Dynamically calculates review intervals based on recall quality ($q \in [0, 5]$) to counteract exponential forgetting. |
-| **Habit Formation & Gamification** | Daily Study Goals (`daily_learning_goals`) + Streak Counter | Tracks daily study target minutes, checkpoint quotas, and consecutive day streaks to establish sustained learning habits. |
-| **Educator Observability & AI Audit** | Multi-Factor At-Risk Detector + `ai_generation_logs` | Flags disengagement with **89.7% precision**; logs all LLM prompt tokens, latencies, and responses for academic integrity. |
+| **In-Video Active Checkpoints** | HTML5 Video + **YouTube IFrame Player API** (`LearnRoom.jsx`), captions & transcripts, response timing | Eliminates passive watching; pauses playback at checkpoint timestamps with accessible timers and active recall. |
+| **Generative AI Assessments & AI Tutor** | **Google Gemini** (`google-genai`) + **Pydantic Schemas** (`AIQuiz`, `AIQuestion`) + `ai_engine.py` | Generates calibrated quizzes and runs a course-grounded, non-leaky conversational AI Tutor with prompt-injection delimiters. |
+| **Micro-Topic Diagnostics & Skill Gaps** | `adaptive_engine.py` (`learner_topic_performance`, `skills_covered`, `prerequisite_course_id`) | Evaluates strong/weak topics with whole-word matching, adjusts quiz difficulty, detects skill gaps, and builds prerequisite-ordered career roadmaps. |
+| **Spaced Repetition Review** | **SuperMemo-2 (SM-2)** (`spaced_repetition.py`, `ReviewSession.jsx`) | Schedules assessment items into `1 -> 6 -> interval * EF` intervals based on recall quality ($q \in [0, 5]$) with EF floor `1.3`. |
+| **Habit Formation & Gamification** | Daily study goals (`daily_learning_goals`), server-validated watch time, XP & achievements | Tracks verified watch seconds, checkpoint quotas, daily targets, and consecutive-day streaks. |
+| **Educator Observability & AI Telemetry** | `engagement.py` 5-signal risk engine + `/admin/ai-observability` (`ai_generation_logs`) | Explains learner dropout risk, tracks 48h nudge returns, and logs real API latency, Gemini `usage_metadata` tokens, and error categories. |
+| **Inclusive Accessibility & i18n** | `i18n.py`, `/api/preferences`, WCAG focus/contrast/motion & font-scale CSS rules | Persists text size, high contrast, reduced motion, and EN/HI/TE interface localization per learner. |
 
 ---
 
@@ -144,18 +144,23 @@ For examination, panel reviews, or testing, the system provides pre-configured r
 |---|---|---|
 | `/` | Public | Platform landing page highlighting lifelong learning features |
 | `/login` & `/register` | Public | Authentication with password hashing |
-| `/student/dashboard` | Student | Learner hub: active courses, habit streaks, daily goals, achievements |
-| `/student/learning-path` | Student | Personalized course recommendations with reasons |
+| `/student/dashboard` | Student | Learner hub: active courses, habit streaks, daily goals, due SM-2 reviews, achievements |
+| `/student/learning-path` | Student | Personalized recommendations, skill-gap summary, and ordered career roadmap |
+| `/student/reviews` | Student | Interactive SM-2 spaced repetition review session (`ReviewSession.jsx`) |
+| `/student/profile` | Student | Career goal, learning interests, and preferred starting difficulty |
 | `/courses` | Student | Course discovery and catalog exploration |
-| `/student/course/<id>` | Student | In-video player with timestamped checkpoints that gate progress |
-| `/api/checkpoint` | Student | Checkpoint answer submission (marks attendance, awards XP) |
-| `/student/assessments/<course_id>` | Student | Course assessments and generation of a new adaptive AI quiz |
-| `/student/assessment/<id>` | Student | Assessment examination interface |
-| `/analytics` | Student | Topic mastery diagnostics and score trends |
+| `/student/course/<id>` | Student | Interactive video classroom (`LearnRoom.jsx`): checkpoints, captions, transcript, AI Tutor drawer |
+| `/api/checkpoint` | Student | Checkpoint answer submission (records response_ms, marks attendance, awards XP) |
+| `/api/student/course/<id>/tutor` | Student | Course-grounded conversational AI Tutor API (GET/POST/DELETE, daily quota protected) |
+| `/student/assessments/<course_id>` | Student | Course assessments and generation of a new adaptive AI quiz (`StudentAssessments.jsx`) |
+| `/student/assessment/<id>` | Student | Assessment examination interface (`TakeAssessment.jsx`) with server-tracked timing |
+| `/analytics` | Student | Interactive score curve, topic mastery filters, attendance, and SM-2 consistency (`StudentAnalytics.jsx`) |
+| `/api/preferences` | Authenticated / Session | Save font scale, high contrast, reduced motion, and UI language (`en` / `hi` / `te`) |
 | `/contact-admin` | Student | Two-way messaging with the administrator |
-| `/admin` | Admin | Instructor hub: curriculum management, messages, notifications |
-| `/admin/course/new`, `/admin/course/<id>/edit` | Admin | Course authoring and in-video checkpoint insertion |
+| `/admin` | Admin | Instructor hub: curriculum management, course completion analytics, messages, notifications |
+| `/admin/course/new`, `/admin/course/<id>/edit` | Admin | Course authoring with lesson notes, covered skills, prerequisites, captions, transcript, checkpoints |
 | `/admin/ai-assessment` | Admin | AI-assisted quiz generation using Google Gemini |
+| `/admin/ai-observability` | Admin | AI request telemetry: real latency, `usage_metadata` token counts, error categories, difficult topics |
 | `/admin/students`, `/admin/student/<id>` | Admin | Learner roster with risk column; per-learner risk breakdown, history and nudge log |
 | `/admin/at-risk` | Admin | Explainable dropout-risk scores, trend chart, nudge effectiveness, manual and bulk nudges |
 
@@ -176,24 +181,23 @@ For examination, panel reviews, or testing, the system provides pre-configured r
 ## 🛠️ Project Directory Tree
 
 ```
-c:\LifelongLearningEngagement\
-├── app.py                             # Core Flask application, DB schemas, AI services, and routes
-├── engagement.py                      # Engagement risk engine: scoring, snapshots, nudges, effectiveness
-├── init_database.py                   # Database initialization script
-├── test_suite.py                      # Unittest suite: auth, CSRF, routing (uses a temporary DB)
-├── tests/test_app.py                  # Pytest suite: checkpoints, completion, goals, assessments, security
-├── tests/test_engagement.py           # Pytest suite: risk scoring, nudges, return tracking, admin routes
-├── requirements.txt                   # Production Python dependencies
-├── .env.example                       # Environment variables template
-├── learninglearning.db                # SQLite database with relational foreign-key cascades
-├── templates/                         # Semantic HTML5 Jinja2 templates (dual portal: learner & admin)
-├── static/                            # CSS stylesheets, JavaScript modules, and Chart.js assets
-├── CAPSTONE (2).pdf                   # Original research paper
-├── Updated_Research_Paper.pdf         # Newly generated academic research paper incorporating new features
-├── Updated_Research_Paper.tex         # Standard IEEE LaTeX source code
-├── Updated_Research_Paper.md          # Full academic paper in Markdown
-├── Project_Review_Preparation_Guide.pdf # Ready-to-share Team Review & Viva Defense Cheatsheet
-└── Project_Review_Preparation_Guide.html# Web version of the review guide
+LifelongLearningEngagement/
+├── app.py                               # Core Flask application, DB migrations, auth, CSRF, rate limits & routes
+├── engagement.py                        # 5-signal dropout risk engine, snapshots, nudges & return effectiveness
+├── ai_engine.py                         # Course-grounded AI Tutor context & prompt-injection-guarded Gemini client
+├── adaptive_engine.py                   # Whole-word topic analysis, adaptive difficulty, skill gaps & roadmaps
+├── spaced_repetition.py                 # SuperMemo-2 (SM-2) schema, scheduler & review logs
+├── i18n.py                              # Localization tables (en, hi, te) & translation helper
+├── init_database.py                     # Standalone database initialization script
+├── frontend/                            # React 18 + Vite React Islands source (`LearnRoom`, `ReviewSession`, etc.)
+├── templates/                           # Jinja2 templates (Bootstrap 5 + React island mount roots)
+├── static/                              # Custom accessibility-aware CSS, built `react/islands.js` bundle & media
+├── test_suite.py                        # Unittest baseline suite (7 tests)
+├── tests/test_app.py                    # Core, adaptive, SM-2, tutor, video, a11y & observability tests
+├── tests/test_engagement.py             # Risk engine, nudges & activity-date tests
+├── requirements.txt                     # Python production dependencies
+├── requirements-dev.txt                 # Development/test dependencies (pytest)
+└── .env.example                         # Environment variable template
 ```
 
 ---
@@ -202,10 +206,7 @@ c:\LifelongLearningEngagement\
 
 ### 1. Environment Setup
 ```powershell
-# Activate the virtual environment
 .\venv\Scripts\Activate.ps1
-
-# Install required dependencies
 pip install -r requirements.txt
 ```
 
@@ -219,8 +220,12 @@ ADMIN_EMAIL=admin@adaptivelearn.local
 ADMIN_PASSWORD=ChangeMe@123!
 ```
 
-### 3. Initialize Database & Run Server
+### 3. Build React Islands, Initialize Database & Run Server
 ```powershell
+cd frontend
+npm install
+npm run build
+cd ..
 python init_database.py
 python app.py
 ```
@@ -229,10 +234,7 @@ Open your browser at `http://127.0.0.1:5000`.
 ### 4. Run Test Suites
 ```powershell
 pip install -r requirements-dev.txt
-python -m unittest test_suite.py
-python -m pytest -q tests
+python test_suite.py
+python -m pytest -v
 ```
-Both suites use temporary databases, so they never modify `learninglearning.db`. Gemini is replaced with a fake generator in `tests/`, so no API key is needed.
-- `test_suite.py` (7 tests): public pages, CSRF rejection, admin login, student registration, role isolation, schema integrity, course creation.
-- `tests/test_engagement.py` (13 tests): risk scoring and caps, explainable reasons, decline detection, new-account fairness, nudge targeting, cooldowns, return tracking and the 48 h window, email channel, admin pages, access control, open-redirect protection.
-- `tests/test_app.py` (14 tests): checkpoint retries and once-per-checkpoint XP, verified course completion, progress that never goes backwards, daily-minute tracking, private and rate-limited AI quizzes, enrollment checks, averaged skill level, CSRF on forms and `fetch()` calls, admin input validation, page rendering.
+All suites run against isolated temporary databases (`tests/` mocks Gemini calls cleanly), so `learninglearning.db` is never altered during testing.
