@@ -84,6 +84,25 @@
   </div>
 </div>
 
+{% if review_summary %}
+<div class="chart-card mt-3 d-flex flex-wrap justify-content-between align-items-center gap-3">
+  <div>
+    <div class="eyebrow">DUE FOR REVIEW (SM-2 SPACED REPETITION)</div>
+    <h4 class="mb-1">{{review_summary['due_count']}} item(s) due today</h4>
+    <p class="muted small mb-0">
+      {% if review_summary['due_topics'] %}
+        Topics due: <strong>{{review_summary['due_topics']|join(', ')}}</strong>
+      {% elif review_summary['next_review_date'] %}
+        All caught up today · Next review scheduled for <strong>{{review_summary['next_review_date']}}</strong>
+      {% else %}
+        Complete an AI assessment to automatically schedule SM-2 revision flashcards.
+      {% endif %}
+    </p>
+  </div>
+  <a href="{{url_for('student_reviews')}}" class="btn btn-gradient flex-shrink-0"><i class="bi bi-arrow-repeat me-1"></i> Start revision session</a>
+</div>
+{% endif %}
+
 {% if weak_topics %}
 <div class="focus-strip">
   <div><i class="bi bi-crosshair2"></i><strong>Adaptive focus</strong><span>Topics needing more practice:</span></div>

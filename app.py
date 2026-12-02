@@ -22,6 +22,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 import engagement
 import ai_engine
 import adaptive_engine
+import spaced_repetition
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.path.join(BASE_DIR, "learninglearning.db")
@@ -379,6 +380,7 @@ def init_db():
         ON tutor_messages(student_id, course_id, created_at);
     """)
     engagement.init_schema(db)
+    spaced_repetition.init_schema(db)
     db.commit()
 
 
@@ -1126,10 +1128,12 @@ def student_dashboard():
         (user["id"], user["id"], user["id"], user["id"], user["id"])).fetchone()
     achievements = get_student_achievements(user["id"], user)
     unlocked_achievements = sum(1 for a in achievements if a["unlocked"])
+    review_summary = spaced_repetition.get_review_summary(db, user["id"])
     return render_template("student_dashboard.html", user=user, enrollments=enrollments,
                            recommendations=recommendations, adaptive_summary=adaptive_summary,
                            stats=stats, goal=goal,
                            gamification=gamification, weak_topics=weak_topics,
+                           review_summary=review_summary,
                            achievements=achievements, unlocked_achievements=unlocked_achievements)
 
 @app.route("/analytics")
@@ -1528,7 +1532,7 @@ def submit_assessment(assessment_id):
         return jsonify({"ok": False, "message": "Enroll in this course first."}), 403
     questions = db.execute("SELECT * FROM assessment_questions WHERE assessment_id=? ORDER BY id", (assessment_id,)).fetchall()
     if not questions: return jsonify({"ok": False, "message": "This assessment has no questions."}), 400
-    correct_count = 0; answer_rows = []
+    correct_count = 0; answer_rows = []; sm2_items = []
     topic_stats = {}
     for q in questions:
         selected = str(answers.get(str(q["id"])) or answers.get(q["id"]) or "").upper()
@@ -1536,6 +1540,7 @@ def submit_assessment(assessment_id):
         correct_count += int(is_correct)
         answer_rows.append((q["id"], selected or "-", int(is_correct)))
         topic = q["topic"] or "General"
+        sm2_items.append((q["id"], topic, is_correct))
         topic_stats.setdefault(topic, [0, 0]); topic_stats[topic][0] += 1; topic_stats[topic][1] += int(is_correct)
     score = round(correct_count / len(questions) * 100, 2)
     now = now_dt.isoformat()
@@ -1554,6 +1559,7 @@ def submit_assessment(assessment_id):
         else:
             db.execute("INSERT INTO learner_topic_performance(student_id,course_id,topic,attempts,correct_answers,accuracy,strength_level,last_updated) VALUES(?,?,?,?,?,?,?,?)", (session["user_id"],assessment["course_id"],topic,attempts_n,correct_n,accuracy,strength,now))
     db.execute("INSERT INTO quiz_results(student_id,course_id,score,completion_seconds,taken_at) VALUES(?,?,?,?,?)", (session["user_id"], assessment["course_id"], score, completion_seconds, now))
+    spaced_repetition.enqueue_from_assessment(db, session["user_id"], assessment["course_id"], sm2_items)
     new_level = recalculate_skill_level(session["user_id"])
     db.execute("UPDATE users SET skill_level=? WHERE id=?", (new_level, session["user_id"]))
     award_points(session["user_id"], max(5, int(score // 10)), "assessment", f"Completed an AI assessment with a {score:.0f}% score.")
@@ -1573,6 +1579,89 @@ def assessment_result(attempt_id):
         FROM assessment_answers asw JOIN assessment_questions aq ON aq.id=asw.question_id WHERE asw.attempt_id=? ORDER BY aq.id""", (attempt_id,)).fetchall()
     topics = db.execute("SELECT topic,accuracy,strength_level FROM learner_topic_performance WHERE student_id=? AND course_id=? ORDER BY accuracy ASC", (session["user_id"],attempt["course_id"])).fetchall()
     return render_template("assessment_result.html", attempt=attempt, answers=answers, topics=topics, user=current_user())
+
+
+@app.route("/student/reviews")
+@login_required
+@role_required("student")
+def student_reviews():
+    db = get_db()
+    student_id = session["user_id"]
+    due_raw = spaced_repetition.get_due_reviews(db, student_id)
+    # Strip answer keys before sending to client; verification occurs via POST /check
+    due_items = [
+        {
+            "id": r["id"],
+            "course_id": r["course_id"],
+            "course_title": r["course_title"],
+            "topic": r["topic"],
+            "difficulty": r["difficulty"],
+            "question": r["question"],
+            "option_a": r["option_a"],
+            "option_b": r["option_b"],
+            "option_c": r["option_c"],
+            "option_d": r["option_d"],
+            "repetitions": r["repetitions"],
+            "ease_factor": r["ease_factor"],
+            "interval_days": r["interval_days"],
+            "next_review_date": r["next_review_date"],
+        }
+        for r in due_raw
+    ]
+    upcoming = spaced_repetition.get_upcoming_reviews(db, student_id)
+    summary = spaced_repetition.get_review_summary(db, student_id)
+    return render_template("reviews.html", due_items=due_items, upcoming=upcoming, summary=summary)
+
+
+@app.route("/api/student/reviews/<int:item_id>/check", methods=["POST"])
+@login_required
+@role_required("student")
+def student_review_check(item_id):
+    data = request.get_json(silent=True) or {}
+    answer = str(data.get("answer", "")).strip().upper()
+    if answer not in {"A", "B", "C", "D"}:
+        return jsonify({"ok": False, "message": "Choose option A, B, C, or D."}), 400
+    db = get_db()
+    row = db.execute(
+        """SELECT ri.id, aq.correct_answer, aq.explanation
+           FROM review_items ri
+           JOIN assessment_questions aq ON aq.id = ri.question_id
+           WHERE ri.id=? AND ri.student_id=?""",
+        (item_id, session["user_id"]),
+    ).fetchone()
+    if not row:
+        return jsonify({"ok": False, "message": "Review item not found."}), 404
+    is_correct = answer == str(row["correct_answer"]).strip().upper()
+    return jsonify({
+        "ok": True,
+        "is_correct": is_correct,
+        "correct_answer": row["correct_answer"],
+        "explanation": row["explanation"] or "",
+        "suggested_quality": 4 if is_correct else 1,
+    })
+
+
+@app.route("/api/student/reviews/<int:item_id>", methods=["POST"])
+@login_required
+@role_required("student")
+def student_review_submit(item_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        quality = int(data.get("quality"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "message": "Recall quality must be an integer between 0 and 5."}), 400
+    if quality < 0 or quality > 5:
+        return jsonify({"ok": False, "message": "Recall quality must be between 0 and 5."}), 400
+    db = get_db()
+    student_id = session["user_id"]
+    updated = spaced_repetition.record_review(db, student_id, item_id, quality)
+    if not updated:
+        return jsonify({"ok": False, "message": "Review item not found."}), 404
+    award_points(student_id, 5, "revision", f"Completed SM-2 spaced repetition review on {updated['topic']}.")
+    db.commit()
+    update_streak(student_id)
+    record_learning_action(student_id)
+    return jsonify({"ok": True, "item": updated, "summary": spaced_repetition.get_review_summary(db, student_id)})
 
 
 @app.route("/contact-admin", methods=["GET", "POST"])
