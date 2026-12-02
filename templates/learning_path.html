@@ -33,6 +33,70 @@
 {% endfor %}
 </div>
 
+<div class="section-title"><div><h3>Skill-gap analysis</h3><p class="muted small mb-0">Comparing your demonstrated mastery against skills taught by courses matching {{skill_gaps['career_goal'] or 'your path'}}.</p></div><a href="{{url_for('student_profile')}}" class="btn btn-sm btn-outline-primary">Edit career goals</a></div>
+<div class="row g-3 mb-4">
+  <div class="col-md-5">
+    <div class="chart-card h-100">
+      <h5 class="mb-2"><i class="bi bi-check-circle-fill text-success me-1"></i> Demonstrated skills</h5>
+      {% if skill_gaps['demonstrated_skills'] %}
+      <div class="d-flex flex-wrap gap-2">
+        {% for sk in skill_gaps['demonstrated_skills'] %}<span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">{{sk}}</span>{% endfor %}
+      </div>
+      {% else %}
+      <p class="muted small mb-0">Complete courses or score ≥ 70% on topic assessments to build verified skills.</p>
+      {% endif %}
+    </div>
+  </div>
+  <div class="col-md-7">
+    <div class="chart-card h-100">
+      <h5 class="mb-2"><i class="bi bi-crosshair2 text-danger me-1"></i> Skill gaps to close</h5>
+      {% for gap in skill_gaps['gap_skills'] %}
+      <div class="border-bottom py-2 d-flex justify-content-between align-items-center gap-2">
+        <div>
+          <strong class="small">{{gap['skill']}}</strong>
+          <div class="muted" style="font-size:11px">{{gap['reason']}}</div>
+        </div>
+        <div class="text-end">
+          {% for gc in gap['courses'][:2] %}<span class="badge-soft me-1">{{gc['title']}}</span>{% endfor %}
+        </div>
+      </div>
+      {% else %}
+      <p class="muted small mb-0">No unresolved gaps detected across tagged platform courses.</p>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+{% if roadmap %}
+<div class="section-title"><div><h3>Ordered career roadmap</h3><p class="muted small mb-0">Staged progression respecting explicit course prerequisites (Beginner → Intermediate → Advanced).</p></div></div>
+<div class="row g-3 mb-4">
+{% for step in roadmap %}
+  <div class="col-12">
+    <div class="chart-card p-3 d-flex flex-wrap justify-content-between align-items-center gap-3">
+      <div>
+        <div class="d-flex align-items-center gap-2 mb-1">
+          <span class="badge-soft">STAGE {{loop.index}} · {{step['level']|upper}}</span>
+          {% if step['completed'] %}<span class="badge bg-success-subtle text-success">Completed</span>{% elif step['enrolled'] %}<span class="badge bg-primary-subtle text-primary">{{'%.0f'|format(step['progress'])}}% in progress</span>{% endif %}
+          {% if step['prerequisite_title'] %}<span class="small muted">Prerequisite: {{step['prerequisite_title']}} ({% if step['prerequisite_met'] %}✓ met{% else %}required first{% endif %})</span>{% endif %}
+        </div>
+        <strong>{{step['title']}}</strong>
+        <div class="small muted">{{step['reason']}}{% if step['skills_covered'] %} · Skills: {{step['skills_covered']|join(', ')}}{% endif %}</div>
+      </div>
+      <div>
+        {% if step['enrolled'] %}
+          <a href="{{url_for('learn_course', course_id=step['id'])}}" class="btn btn-sm btn-gradient">{{step['next_step']}}</a>
+        {% elif step['prerequisite_met'] %}
+          <form method="post" action="{{url_for('enroll', course_id=step['id'])}}" class="d-inline"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-primary">{{step['next_step']}}</button></form>
+        {% else %}
+          <span class="badge bg-light text-muted border">{{step['next_step']}}</span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+{% endfor %}
+</div>
+{% endif %}
+
 <div class="section-title"><div><h3>Recommended for you</h3><p class="muted small mb-0">Ranked using your level, career goal, weak areas and learning history.</p></div></div>
 <div class="row g-3">
 {% for c in recommendations %}

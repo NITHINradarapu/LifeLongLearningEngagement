@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Learning Profile &amp; Career Goals — AdaptiveLearn{% endblock %}
+{% block content %}
+<div class="dashboard-head">
+  <div>
+    <div class="eyebrow">CAREER &amp; SKILL PROFILE</div>
+    <h1>Your learning profile</h1>
+    <p class="muted mb-0">Keep your career target and learning preferences up to date to personalize recommendations and skill-gap diagnostics.</p>
+  </div>
+  <a href="{{url_for('student_learning_path')}}" class="btn btn-outline-light">View career roadmap</a>
+</div>
+
+<div class="row g-4">
+  <div class="col-lg-6">
+    <div class="chart-card p-4">
+      <h4 class="mb-3">Edit profile &amp; preferences</h4>
+      <form method="post">
+        {{ csrf_field() }}
+        <div class="mb-3">
+          <label for="profileName" class="form-label fw-semibold">Full name</label>
+          <input id="profileName" name="name" class="form-control" value="{{user['name']}}" minlength="2" required>
+        </div>
+        <div class="mb-3">
+          <label for="profileCareer" class="form-label fw-semibold">Career goal</label>
+          <input id="profileCareer" name="career_goal" class="form-control" value="{{user['career_goal'] or ''}}" placeholder="e.g. Data Analyst, Full Stack Engineer">
+        </div>
+        <div class="mb-3">
+          <label for="profileInterests" class="form-label fw-semibold">Learning interests</label>
+          <input id="profileInterests" name="learning_interests" class="form-control" value="{{user['learning_interests'] or ''}}" placeholder="e.g. Python, SQL, Machine Learning, Web APIs">
+        </div>
+        <div class="mb-4">
+          <label for="profileLevel" class="form-label fw-semibold">Preferred learning level</label>
+          <select id="profileLevel" name="preferred_level" class="form-select">
+            <option value="" {% if not user['preferred_level'] %}selected{% endif %}>Use assessed skill level ({{user['skill_level']|capitalize}})</option>
+            {% for lvl in ['beginner', 'intermediate', 'advanced'] %}
+            <option value="{{lvl}}" {% if user['preferred_level']==lvl %}selected{% endif %}>{{lvl|capitalize}}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <button type="submit" class="btn btn-gradient">Save profile <i class="bi bi-check2 ms-1"></i></button>
+      </form>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="chart-card p-4 h-100">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h4 class="mb-0">Skill-gap snapshot</h4>
+        <span class="badge-soft">Assessed: {{user['skill_level']|upper}}</span>
+      </div>
+      {% if skill_gaps['demonstrated_skills'] %}
+      <div class="mb-3">
+        <div class="small fw-bold text-success mb-2"><i class="bi bi-check-circle-fill me-1"></i> Demonstrated skills</div>
+        <div class="d-flex flex-wrap gap-1">
+          {% for sk in skill_gaps['demonstrated_skills'] %}
+          <span class="badge bg-success-subtle text-success border border-success-subtle">{{sk}}</span>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+
+      {% if skill_gaps['gap_skills'] %}
+      <div>
+        <div class="small fw-bold text-danger mb-2"><i class="bi bi-exclamation-circle-fill me-1"></i> Identified skill gaps</div>
+        {% for gap in skill_gaps['gap_skills'] %}
+        <div class="border rounded-3 p-2 mb-2 bg-light">
+          <strong class="small d-block">{{gap['skill']}}</strong>
+          <small class="muted">{{gap['reason']}}</small>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="empty-state py-4">
+        <p class="muted mb-0">No unresolved skill gaps detected for your current career goal across tagged courses.</p>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

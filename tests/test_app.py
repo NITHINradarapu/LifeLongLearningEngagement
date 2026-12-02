@@ -631,3 +631,74 @@ def test_sm2_algorithm_and_review_workflow(ctx):
     register_student(ctx.client, "sm2_b@test.local")
     assert ctx.client.post(f"/api/student/reviews/{item_id}/check", json={"answer": "A"}).status_code == 404
     assert ctx.client.post(f"/api/student/reviews/{item_id}", json={"quality": 4}).status_code == 404
+
+
+def test_student_profile_skill_gaps_and_career_roadmap(ctx):
+    import adaptive_engine
+
+    # Create two staged courses with skills_covered and prerequisite link
+    login(ctx.client, *ADMIN)
+    r1 = ctx.client.post("/admin/course/new", data={
+        "title": "SQL Foundations",
+        "description": "Learn relational tables and SQL queries",
+        "category": "Data",
+        "level": "beginner",
+        "career_target": "Data Analyst",
+        "skills_covered": "SQL Queries, Filtering",
+        "published": "1",
+    }, follow_redirects=False)
+    assert r1.status_code == 302
+    c1 = ctx.db().execute("SELECT id FROM courses WHERE title='SQL Foundations'").fetchone()["id"]
+
+    ctx.client.post("/admin/course/new", data={
+        "title": "Advanced SQL Analytics",
+        "description": "Window functions and cohort analysis",
+        "category": "Data",
+        "level": "intermediate",
+        "career_target": "Data Analyst",
+        "skills_covered": "Window Functions, Cohort Analysis",
+        "prerequisite_course_id": str(c1),
+        "published": "1",
+    })
+    c2 = ctx.db().execute("SELECT id FROM courses WHERE title='Advanced SQL Analytics'").fetchone()["id"]
+
+    # Reject circular prerequisite: setting c1 prerequisite -> c2 must fail
+    bad_edit = ctx.client.post(f"/admin/course/{c1}/edit", data={
+        "title": "SQL Foundations",
+        "description": "Learn relational tables and SQL queries",
+        "level": "beginner",
+        "prerequisite_course_id": str(c2),
+        "published": "1",
+    }, follow_redirects=True)
+    assert b"circular dependency" in bad_edit.data
+    ctx.client.post("/logout")
+
+    # Student edits profile and inspects skill gaps + roadmap
+    register_student(ctx.client, "career_s@test.local", career="Retail")
+    assert ctx.client.post("/student/profile", data={
+        "name": "Career Learner",
+        "career_goal": "Data Analyst",
+        "learning_interests": "SQL, Analytics",
+        "preferred_level": "invalid",
+    }).status_code == 400
+
+    prof = ctx.client.post("/student/profile", data={
+        "name": "Career Learner",
+        "career_goal": "Data Analyst",
+        "learning_interests": "SQL, Analytics",
+        "preferred_level": "beginner",
+    }, follow_redirects=True)
+    assert prof.status_code == 200
+    assert b"SQL Queries" in prof.data
+
+    lp = ctx.client.get("/student/learning-path")
+    assert lp.status_code == 200
+    lp_html = lp.data.decode("utf-8")
+    assert "Ordered career roadmap" in lp_html
+    assert lp_html.index("SQL Foundations") < lp_html.index("Advanced SQL Analytics")
+
+    sid = ctx.db().execute("SELECT id FROM users WHERE email='career_s@test.local'").fetchone()["id"]
+    with appmod.app.app_context():
+        gaps = adaptive_engine.analyze_skill_gaps(appmod.get_db(), sid)
+        gap_names = {g["skill"] for g in gaps["gap_skills"]}
+        assert {"SQL Queries", "Window Functions"} <= gap_names

@@ -245,8 +245,11 @@ def build_recommendations(db, student_id: int, limit: int = 6) -> list[dict]:
 
     perf = analyze_learner_performance(db, student_id)
     weak_topics = perf["weak_topics"] + perf["developing_topics"][:2]
+    user_cols = set(student.keys())
     career_terms = extract_meaningful_terms(student["career_goal"] or "")
-    level = (student["skill_level"] or "beginner").lower()
+    interest_terms = extract_meaningful_terms(student["learning_interests"] or "") if "learning_interests" in user_cols else []
+    preferred_lvl = (student["preferred_level"] or "").strip().lower() if "preferred_level" in user_cols else ""
+    level = preferred_lvl if preferred_lvl in ("beginner", "intermediate", "advanced") else (student["skill_level"] or "beginner").lower()
     recent_avg = perf["recent_avg"]
 
     courses = db.execute("SELECT * FROM courses WHERE published=1 ORDER BY id DESC").fetchall()
@@ -287,6 +290,11 @@ def build_recommendations(db, student_id: int, limit: int = 6) -> list[dict]:
             score += 35
             reasons.append(f"aligned with your career goal ({student['career_goal']})")
 
+        matched_interests = [term for term in interest_terms if contains_whole_term(text, term)]
+        if matched_interests:
+            score += 20
+            reasons.append(f"matches your learning interests ({', '.join(matched_interests[:2])})")
+
         matched_weak = None
         for wt in weak_topics:
             topic_terms = extract_meaningful_terms(wt["topic"])
@@ -324,3 +332,203 @@ def build_recommendations(db, student_id: int, limit: int = 6) -> list[dict]:
         dict(c, recommendation_reason=reason, recommendation_priority=i, already_enrolled=False)
         for i, (_, c, reason) in enumerate(selected, 1)
     ]
+
+
+def parse_skills_list(raw_text: str) -> list[str]:
+    """Parse comma/semicolon-separated skills preserving clean display names."""
+    if not raw_text:
+        return []
+    skills = []
+    seen = set()
+    for part in re.split(r"[,;\n]+", str(raw_text)):
+        clean = part.strip()
+        if clean and clean.lower() not in seen:
+            seen.add(clean.lower())
+            skills.append(clean)
+    return skills
+
+
+def analyze_skill_gaps(db, student_id: int) -> dict:
+    """Compare demonstrated learner skills against skills taught by matching platform courses."""
+    student = db.execute("SELECT * FROM users WHERE id=?", (student_id,)).fetchone()
+    if not student:
+        return {"demonstrated_skills": [], "target_skills": [], "gap_skills": [], "career_goal": ""}
+
+    user_cols = set(student.keys())
+    career_goal = (student["career_goal"] or "").strip()
+    interests = (student["learning_interests"] or "").strip() if "learning_interests" in user_cols else ""
+    goal_terms = extract_meaningful_terms(f"{career_goal} {interests}")
+
+    # 1. Demonstrated skills from strong/proficient assessed topics (>=70%) + completed courses' skills
+    topic_rows = db.execute(
+        "SELECT topic, accuracy FROM learner_topic_performance WHERE student_id=?",
+        (student_id,),
+    ).fetchall()
+    demonstrated_map = {}
+    weak_topic_names = set()
+    for r in topic_rows:
+        tname = (r["topic"] or "").strip()
+        if not tname:
+            continue
+        if float(r["accuracy"] or 0) >= 70:
+            demonstrated_map[tname.lower()] = tname
+        else:
+            weak_topic_names.add(tname.lower())
+
+    completed_courses = db.execute(
+        """SELECT c.* FROM enrollments e JOIN courses c ON c.id=e.course_id
+           WHERE e.student_id=? AND e.completed=1""",
+        (student_id,),
+    ).fetchall()
+    for cc in completed_courses:
+        cc_cols = set(cc.keys())
+        raw_skills = cc["skills_covered"] if "skills_covered" in cc_cols else ""
+        for sk in parse_skills_list(raw_skills):
+            demonstrated_map.setdefault(sk.lower(), sk)
+
+    # 2. Target skills strictly from published platform courses matching career goal/interests (or all if goal unset)
+    courses = db.execute("SELECT * FROM courses WHERE published=1 ORDER BY id ASC").fetchall()
+    course_cols = set(courses[0].keys()) if courses else set()
+    target_map = {}  # lower -> {"name": ..., "courses": [...]}
+
+    for c in courses:
+        skills_raw = c["skills_covered"] if "skills_covered" in course_cols else ""
+        course_skills = parse_skills_list(skills_raw)
+        if not course_skills:
+            continue
+        text = " ".join([c["title"] or "", c["description"] or "", c["category"] or "", c["career_target"] or "", skills_raw])
+        matches_goal = not goal_terms or any(contains_whole_term(text, gt) for gt in goal_terms)
+        if not matches_goal:
+            continue
+        for sk in course_skills:
+            entry = target_map.setdefault(sk.lower(), {"skill": sk, "courses": []})
+            entry["courses"].append({"id": c["id"], "title": c["title"], "level": c["level"]})
+
+    gap_skills = []
+    for sk_lower, info in target_map.items():
+        is_demo = sk_lower in demonstrated_map or any(
+            contains_whole_term(sk_lower, d) or contains_whole_term(d, sk_lower)
+            for d in demonstrated_map
+        )
+        is_explicit_weak = sk_lower in weak_topic_names
+        if not is_demo or is_explicit_weak:
+            gap_skills.append({
+                "skill": info["skill"],
+                "reason": "Assessed below 70% mastery" if is_explicit_weak else "Not yet demonstrated in completed courses or assessments",
+                "courses": info["courses"],
+            })
+
+    return {
+        "career_goal": career_goal,
+        "demonstrated_skills": sorted(demonstrated_map.values()),
+        "target_skills": sorted(v["skill"] for v in target_map.values()),
+        "gap_skills": gap_skills,
+    }
+
+
+def build_career_roadmap(db, student_id: int) -> list[dict]:
+    """Return an ordered multi-stage roadmap (Beginner -> Intermediate -> Advanced) respecting prerequisites."""
+    student = db.execute("SELECT * FROM users WHERE id=?", (student_id,)).fetchone()
+    if not student:
+        return []
+
+    user_cols = set(student.keys())
+    career_terms = extract_meaningful_terms(student["career_goal"] or "")
+    interest_terms = extract_meaningful_terms(student["learning_interests"] or "") if "learning_interests" in user_cols else []
+    query_terms = career_terms + interest_terms
+
+    courses = db.execute("SELECT * FROM courses WHERE published=1 ORDER BY id ASC").fetchall()
+    if not courses:
+        return []
+    course_cols = set(courses[0].keys())
+    by_id = {c["id"]: c for c in courses}
+
+    enrollments = {
+        r["course_id"]: dict(r)
+        for r in db.execute("SELECT course_id, progress, completed FROM enrollments WHERE student_id=?", (student_id,)).fetchall()
+    }
+    level_order = {"beginner": 0, "intermediate": 1, "advanced": 2}
+
+    matched = []
+    for c in courses:
+        text = " ".join([
+            c["title"] or "",
+            c["description"] or "",
+            c["category"] or "",
+            c["career_target"] or "",
+            (c["skills_covered"] or "") if "skills_covered" in course_cols else "",
+        ])
+        hits = [t for t in query_terms if contains_whole_term(text, t)]
+        if hits or c["id"] in enrollments or not query_terms:
+            matched.append((c, hits))
+
+    # Ensure explicit prerequisites of matched courses are included so the path is complete
+    selected_ids = {c["id"] for c, _ in matched}
+    queue = list(selected_ids)
+    while queue:
+        cid = queue.pop(0)
+        c = by_id.get(cid)
+        if not c:
+            continue
+        prereq_id = c["prerequisite_course_id"] if "prerequisite_course_id" in course_cols else None
+        if prereq_id and prereq_id in by_id and prereq_id not in selected_ids:
+            selected_ids.add(prereq_id)
+            matched.append((by_id[prereq_id], ["prerequisite"]))
+            queue.append(prereq_id)
+
+    # Topological + level sort so prerequisites always appear before dependent courses
+    roadmap_items = []
+    placed = set()
+    remaining = {c["id"]: (c, hits) for c, hits in matched}
+
+    while remaining:
+        ready = []
+        for cid, (c, hits) in remaining.items():
+            prereq_id = c["prerequisite_course_id"] if "prerequisite_course_id" in course_cols else None
+            if not prereq_id or prereq_id not in remaining or prereq_id in placed:
+                ready.append((c, hits))
+        if not ready:
+            # Break unexpected cycle gracefully
+            ready = list(remaining.values())
+        ready.sort(key=lambda pair: (level_order.get((pair[0]["level"] or "beginner").lower(), 1), pair[0]["id"]))
+        c, hits = ready[0]
+        remaining.pop(c["id"])
+        placed.add(c["id"])
+
+        enr = enrollments.get(c["id"])
+        prereq_id = c["prerequisite_course_id"] if "prerequisite_course_id" in course_cols else None
+        prereq_course = by_id.get(prereq_id) if prereq_id else None
+        prereq_met = (not prereq_id) or (enrollments.get(prereq_id, {}).get("completed") == 1)
+
+        if enr and enr["completed"]:
+            next_step = "Completed"
+        elif enr:
+            next_step = "Continue course"
+        elif not prereq_met:
+            next_step = f"Complete {prereq_course['title']} first" if prereq_course else "Complete prerequisite first"
+        else:
+            next_step = "Enroll & begin"
+
+        reason = (
+            "Prerequisite foundation"
+            if hits == ["prerequisite"]
+            else f"Covers {', '.join(hits[:2])}" if hits
+            else "Core platform curriculum"
+        )
+        roadmap_items.append({
+            "id": c["id"],
+            "title": c["title"],
+            "level": c["level"],
+            "category": c["category"],
+            "skills_covered": parse_skills_list(c["skills_covered"] if "skills_covered" in course_cols else ""),
+            "enrolled": bool(enr),
+            "progress": float(enr["progress"]) if enr else 0.0,
+            "completed": bool(enr and enr["completed"]),
+            "prerequisite_id": prereq_id,
+            "prerequisite_title": prereq_course["title"] if prereq_course else None,
+            "prerequisite_met": prereq_met,
+            "reason": reason,
+            "next_step": next_step,
+        })
+
+    return roadmap_items
