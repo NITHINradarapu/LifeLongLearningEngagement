@@ -807,3 +807,51 @@ def test_phase_6_youtube_captions_transcript_and_checkpoint_timing(ctx):
     ).fetchone()
     assert attempt["response_ms"] == 4320
 
+
+def test_phase_7_accessibility_preferences_and_i18n(ctx):
+    """Phase 7: Persist accessibility preferences & switch UI language safely."""
+    import i18n
+
+    assert i18n.translate("hi", "nav_dashboard") != "Dashboard"
+    assert i18n.translate("te", "nav_courses") != "Explore Courses"
+    assert i18n.translate("xx", "nav_dashboard") == "Dashboard"
+
+    register_student(ctx.client, email="a11y@test.local")
+
+    # Reject invalid values
+    assert ctx.client.post("/api/preferences", json={"font_scale": "giant"}).status_code == 400
+    assert ctx.client.post("/api/preferences", json={"lang": "xx"}).status_code == 400
+
+    # Save valid preferences
+    res = ctx.client.post(
+        "/api/preferences",
+        json={
+            "font_scale": "xlarge",
+            "high_contrast": True,
+            "reduced_motion": True,
+            "lang": "hi",
+        },
+    )
+    assert res.status_code == 200
+    prefs = res.get_json()["preferences"]
+    assert prefs == {
+        "font_scale": "xlarge",
+        "high_contrast": True,
+        "reduced_motion": True,
+        "lang": "hi",
+    }
+
+    # Verify DB persistence after logout + fresh login
+    ctx.client.post("/logout")
+    login(ctx.client, "a11y@test.local", "password123")
+    dash = ctx.client.get("/student/dashboard")
+    assert dash.status_code == 200
+    html = dash.data.decode("utf-8")
+    assert 'lang="hi"' in html
+    assert "pref-font-xlarge" in html
+    assert "pref-contrast" in html
+    assert "pref-reduced-motion" in html
+    assert 'href="#mainContent"' in html
+    assert i18n.translate("hi", "nav_dashboard") in html
+
+

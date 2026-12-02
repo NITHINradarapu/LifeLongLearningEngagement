@@ -461,3 +461,59 @@ html{scroll-behavior:smooth}
 /* Wide tables scroll inside their card instead of stretching the whole page on small screens. */
 .main-area{min-width:0}
 .admin-table{overflow-x:auto}
+
+/* ---------- Accessibility, Focus, Contrast & Responsive Polish ---------- */
+.skip-link{
+  position:fixed;left:12px;top:-80px;z-index:2000;
+  background:#171a2b;color:#fff;padding:10px 16px;border-radius:10px;
+  font-weight:700;text-decoration:none;box-shadow:0 8px 24px rgba(0,0,0,.25);
+  transition:top .15s ease;
+}
+.skip-link:focus{top:12px;outline:3px solid #f59e0b;outline-offset:2px}
+:focus-visible{outline:3px solid #635bff;outline-offset:2px}
+.side-link:focus-visible{outline-color:#c4b5fd}
+
+html.pref-font-large{font-size:17.5px}
+html.pref-font-xlarge{font-size:19px}
+
+html.pref-contrast{
+  --bg:#ffffff;--card:#ffffff;--ink:#000000;--muted:#1f2937;--line:#111827;--ui-ink:#000000;--ui-muted:#111827;--ui-border:#111827;
+}
+html.pref-contrast body{background:#ffffff !important;color:#000000 !important}
+html.pref-contrast .stat-card,
+html.pref-contrast .course-card,
+html.pref-contrast .chart-card,
+html.pref-contrast .admin-table,
+html.pref-contrast .notification-panel,
+html.pref-contrast .adaptive-panel,
+html.pref-contrast .streak-panel,
+html.pref-contrast .goal-card,
+html.pref-contrast .achievement{
+  background:#ffffff !important;border:2px solid #111827 !important;color:#000000 !important;box-shadow:none !important;
+}
+html.pref-contrast .muted,
+html.pref-contrast .text-muted,
+html.pref-contrast .stat-label{color:#1f2937 !important}
+html.pref-contrast .btn-gradient{background:#312e81 !important;color:#ffffff !important;border:2px solid #000000 !important}
+
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{
+    animation-duration:.001ms !important;animation-iteration-count:1 !important;
+    transition-duration:.001ms !important;scroll-behavior:auto !important;
+  }
+}
+html.pref-reduced-motion *,
+html.pref-reduced-motion *::before,
+html.pref-reduced-motion *::after{
+  animation-duration:.001ms !important;animation-iteration-count:1 !important;
+  transition-duration:.001ms !important;scroll-behavior:auto !important;
+}
+
+@media (max-width:768px){
+  .dashboard-head{flex-direction:column;align-items:flex-start;gap:14px;padding:22px !important}
+  .dashboard-head .d-flex{flex-wrap:wrap}
+  .topbar{padding:0 14px;gap:10px}
+  .top-actions{gap:8px}
+  .section-title{flex-wrap:wrap;gap:10px}
+  .path-card{flex-wrap:wrap}
+}
